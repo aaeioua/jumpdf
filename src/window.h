@@ -12,12 +12,13 @@ typedef struct _App App;
 G_DECLARE_FINAL_TYPE(Window, window, JUMPDF, WINDOW, GtkApplicationWindow)
 
 Window *window_new(App *app);
-void window_open(Window *win, GFile *file, ViewerMarkManager *mark_manager,
+void window_open(Window *win, GFile *file, GroupSelection *selection,
     ViewerInfo *info);
 void window_fit_width_once_sized(Window *win);
 
 void window_redraw(Window *win);
 
 ViewerMarkManager *window_get_mark_manager(Window *win);
+GroupSelection *window_get_group_selection(Window *win);
 const char *window_get_uri(Window *win);
 void window_reload(Window *win, GBytes *bytes);

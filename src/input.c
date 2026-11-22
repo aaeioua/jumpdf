@@ -50,6 +50,7 @@ typedef enum {
     COMMAND_PREVIOUS_GROUP,
     COMMAND_SWAP_GROUP,
     COMMAND_OVERWRITE_GROUP,
+    COMMAND_OPEN_GROUP_WINDOW,
     COMMAND_REPEAT,
     COMMAND_REPEAT_JUMP,
     COMMAND_SHOW_SEARCH,
@@ -139,6 +140,7 @@ static const Binding bindings[] = {
     {COMMAND_PREVIOUS_GROUP, {"gn"}, "Switch to the previous group", 0, NORMAL, REPEATABLE_JUMP},
     {COMMAND_SWAP_GROUP, {"gs<1-9>"}, "Swap the current group with group <1-9> and switch to it", 0, NORMAL, 0},
     {COMMAND_OVERWRITE_GROUP, {"go<1-9>"}, "Overwrite group <1-9> with the current group and switch to it", 0, NORMAL, 0},
+    {COMMAND_OPEN_GROUP_WINDOW, {"gw<1-9>"}, "Open group <1-9> in a new window", 0, NORMAL, 0},
     {COMMAND_REPEAT, {"."}, "Repeat the last command (zoom, scroll, search, mn or gn)", 0, NORMAL, 0},
     {COMMAND_REPEAT_JUMP, {","}, "Repeat the last jump command (mn or gn)", 0, NORMAL, 0},
     {COMMAND_SHOW_SEARCH, {"/"}, "Show search dialog (Enter searches, Esc hides it)", 0, NORMAL, 0},
@@ -217,6 +219,7 @@ struct Input {
     gboolean link_numbers_shown;
     Command last;
     Command last_jump;
+    unsigned int request_index;
     /* In notches */
     double scroll_total_x;
     double scroll_total_y;
@@ -336,6 +339,11 @@ const char *input_pending(const Input *input)
 gboolean input_link_numbers_shown(const Input *input)
 {
     return input->link_numbers_shown;
+}
+
+unsigned int input_request_index(const Input *input)
+{
+    return input->request_index;
 }
 
 GArray *input_help(void)
@@ -652,6 +660,9 @@ static InputRequest execute(Input *input, Viewer *viewer, Command command)
     case COMMAND_OVERWRITE_GROUP:
         group_selection_overwrite_group(viewer->selection, command.index);
         break;
+    case COMMAND_OPEN_GROUP_WINDOW:
+        input->request_index = command.index;
+        return INPUT_REQUEST_OPEN_GROUP_WINDOW;
     case COMMAND_REPEAT:
         /* Never itself repeatable, so this does not recurse further */
         execute(input, viewer, input->last);

@@ -148,7 +148,8 @@ static void app_open(GApplication *app, GFile **files, int n_files,
         g_ptr_array_add(new_windows, win);
         track_window_state(JUMPDF_APP(app), GTK_WINDOW(win));
 
-        window_open(win, files[i], mark_manager, info);
+        window_open(win, files[i], viewer_mark_manager_attach(mark_manager),
+            info);
         if (new_marks) {
             window_fit_width_once_sized(win);
         }
@@ -245,6 +246,30 @@ void app_open_file_chooser(App *app)
 
     g_application_hold(G_APPLICATION(app));
     gtk_file_dialog_open_multiple(file_dialog, NULL, NULL, (GAsyncReadyCallback)on_file_dialog_response, app);
+}
+
+void app_open_group_window(App *app, Window *opener, unsigned int group_i)
+{
+    GFile *file = g_file_new_for_uri(window_get_uri(opener));
+    ViewerInfo *info = open_viewer_info(app, file);
+    GroupSelection *selection;
+    Window *win;
+
+    if (info == NULL) {
+        g_object_unref(file);
+        return;
+    }
+
+    selection = group_selection_copy(window_get_group_selection(opener));
+    group_selection_switch_group(selection, group_i);
+
+    win = window_new(app);
+    track_window_state(app, GTK_WINDOW(win));
+    window_open(win, file, selection, info);
+    gtk_window_present(GTK_WINDOW(win));
+    g_ptr_array_add(app->windows, win);
+
+    g_object_unref(file);
 }
 
 static void window_redraw_cb(gpointer win_ptr, gpointer manager_ptr)

@@ -26,3 +26,5 @@ void app_redraw_windows(App *app, ViewerMarkManager *manager);
 void app_save_document(App *app, const char *uri);
 void app_reload_document(App *app, const char *uri);
 void app_open_file_chooser(App *app);
+/* Opens `opener`'s document in a new window on Group `group_i` */
+void app_open_group_window(App *app, Window *opener, unsigned int group_i);

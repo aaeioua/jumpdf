@@ -39,6 +39,13 @@ GroupSelection *viewer_mark_manager_attach(ViewerMarkManager *manager);
 /* Makes the selection the remembered one, then frees it */
 void viewer_mark_manager_detach(GroupSelection *selection);
 
+/*
+ * Attaches a new selection to `selection`'s Mark Manager with the same
+ * and makes it the remembered one
+ */
+GroupSelection *group_selection_copy(const GroupSelection *selection);
+ViewerMarkManager *group_selection_mark_manager(const GroupSelection *selection);
+
 ViewerCursor *group_selection_current_mark(const GroupSelection *selection);
 unsigned int group_selection_current_group(const GroupSelection *selection);
 unsigned int group_selection_current_mark_index(const GroupSelection *selection);

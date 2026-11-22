@@ -24,6 +24,7 @@ typedef enum {
     INPUT_REQUEST_OPEN_FILE,
     INPUT_REQUEST_RELOAD,
     INPUT_REQUEST_TOGGLE_FULLSCREEN,
+    INPUT_REQUEST_OPEN_GROUP_WINDOW,
 } InputRequest;
 
 typedef struct {
@@ -53,6 +54,7 @@ void input_scroll_end(Input *input);
 const char *input_pending(const Input *input);
 /* TRUE while the link numbers show */
 gboolean input_link_numbers_shown(const Input *input);
+unsigned int input_request_index(const Input *input);
 
 /* One row per binding table row, in table order. */
 GArray *input_help(void);

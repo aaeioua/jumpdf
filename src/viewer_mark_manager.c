@@ -117,6 +117,18 @@ void viewer_mark_manager_detach(GroupSelection *selection)
     free(selection);
 }
 
+GroupSelection *group_selection_copy(const GroupSelection *selection)
+{
+    remember_selection(selection);
+
+    return viewer_mark_manager_attach(selection->manager);
+}
+
+ViewerMarkManager *group_selection_mark_manager(const GroupSelection *selection)
+{
+    return selection->manager;
+}
+
 ViewerCursor *group_selection_current_mark(const GroupSelection *selection)
 {
     ViewerMarkGroup *group = selection_group(selection);

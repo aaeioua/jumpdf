@@ -21,9 +21,9 @@ Jumpdf is a keyboard-focused PDF viewer for documents where one needs to jump be
 
 ## Motivation
 
-A common frustration when reading is the need to manually scroll back and forth between distant locations and references. With jumpdf, one can instead mark locations and jump between them. Unlike marks in similar PDF viewers like [sioyek](https://sioyek.info/) and [zathura](https://pwmt.org/projects/zathura/), however, marks in jumpdf move with the viewer instead of being a static record of some location, thus avoiding the need to manually reset them. In addition, marks are organized into groups, which can be switched between. Besides serving as an organizational tool to help with differentiating sets of related marks, groups can also be opened in separate windows.
+A common frustration when reading is the need to manually scroll back and forth between distant locations and references. With jumpdf, one can instead mark locations and jump between them. Unlike marks in similar PDF viewers like [sioyek](https://sioyek.info/) and [zathura](https://pwmt.org/projects/zathura/), however, marks in jumpdf move with the viewer instead of being a static record of some location, thus avoiding the need to manually reset them. In addition, marks are organized into groups, which can be switched between.
 
-For example, a proof in a textbook usually refers to a set of lemmas, theorems, definitions, etc., that are scattered throughout the book. With jumpdf, one first uses <kbd>mo2</kbd> to clone the current location into mark 2. Then, one can either scroll as usual to one of the references or follow its link by number with <kbd>f</kbd>. Now that the reference has been read, it might, however, take a few jumps back and forth to understand how it was used in the proof. So one can repeatedly use <kbd>mn</kbd> or, more conveniently, just <kbd>,</kbd> to jump back to the previous mark. If one instead wants to view both at the same time, then one must first clone the group with <kbd>go2</kbd> and then open group 2 in a new window.
+For example, a proof in a textbook usually refers to a set of lemmas, theorems, definitions, etc., that are scattered throughout the book. With jumpdf, one first uses <kbd>mo2</kbd> to clone the current location into mark 2. Then, one can either scroll as usual to one of the references or follow its link by number with <kbd>f</kbd>. Now that the reference has been read, it might, however, take a few jumps back and forth to understand how it was used in the proof. So one can repeatedly use <kbd>mn</kbd> or, more conveniently, just <kbd>,</kbd> to jump back to the previous mark. If one instead wants to view both at the same time, then one can use <kbd>gw2</kbd> to open the reference in a new window on group 2, then use <kbd>mn</kbd> in the first window to return to the proof.
 
 ## Installation
 
@@ -113,6 +113,7 @@ jumpdf <pdf_file1> <pdf_file2> ...
 - <kbd>gn</kbd> (Switch to previous group)
 - <kbd>gs\<1-9></kbd> (Swap current group with group \<1-9> and switch to it)
 - <kbd>go\<1-9></kbd> (Overwrite group \<1-9> with the current group and switch to it)
+- <kbd>gw\<1-9></kbd> (Open group \<1-9> in a new window)
 - <kbd>.</kbd> (Repeat last command (zoom, scroll, search or switch to previous mark or group))
 - <kbd>,</kbd> (Repeat last jump command (switch to previous mark or group))
 - <kbd>/</kbd>, <kbd>Esc</kbd> (Show/hide search dialog. <kbd>Enter</kbd> goes to the first page from the current one that contains the text)

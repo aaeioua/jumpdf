@@ -199,7 +199,7 @@ Window *window_new(App *app)
     return win;
 }
 
-void window_open(Window *win, GFile *file, ViewerMarkManager *mark_manager,
+void window_open(Window *win, GFile *file, GroupSelection *selection,
     ViewerInfo *info)
 {
     GError *error = NULL;
@@ -210,12 +210,12 @@ void window_open(Window *win, GFile *file, ViewerMarkManager *mark_manager,
     search = search_new(info, &search_callbacks, win);
 
     win->uri = g_file_get_uri(file);
-    win->mark_manager = mark_manager;
-    win->selection = viewer_mark_manager_attach(mark_manager);
+    win->mark_manager = group_selection_mark_manager(selection);
+    win->selection = selection;
     win->viewer = viewer_new(info, win->selection, search, &rules);
     win->renderer = renderer_new(win->view, win->viewer);
 
-    settle_marks(mark_manager, win->viewer->viewport);
+    settle_marks(win->mark_manager, win->viewer->viewport);
 
     win->outline_panel = outline_panel_new(outline_read(info),
         window_on_outline_activated, win);
@@ -380,6 +380,11 @@ ViewerMarkManager *window_get_mark_manager(Window *win)
     return win->mark_manager;
 }
 
+GroupSelection *window_get_group_selection(Window *win)
+{
+    return win->selection;
+}
+
 const char *window_get_uri(Window *win)
 {
     return win->uri;
@@ -436,6 +441,9 @@ static void window_handle_request(Window *win, InputRequest request)
         break;
     case INPUT_REQUEST_TOGGLE_FULLSCREEN:
         window_toggle_fullscreen(win);
+        break;
+    case INPUT_REQUEST_OPEN_GROUP_WINDOW:
+        app_open_group_window(win->app, win, input_request_index(win->input));
         break;
     }
 }
