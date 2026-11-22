@@ -51,18 +51,14 @@ ViewportSize viewport_get_view_size(const Viewport *viewport);
 
 ViewportSize viewport_get_page_size(const Viewport *viewport, int page);
 
+/* The scale `mark` is drawn at */
+double viewport_scale(const Viewport *viewport, const ViewerCursor *mark);
+
 ViewportLayout viewport_layout(const Viewport *viewport, const ViewerCursor *mark);
 /* `page` must lie within [layout->from, layout->to]. */
 ViewportRect viewport_layout_page_rect(const Viewport *viewport,
     const ViewportLayout *layout, int page);
 
-/*
- * Mark motion. Each call leaves the Mark in range: on a page of the document,
- * no further than half a page beyond either end, and with x_offset 0 in
- * center mode.
- */
-
-/* `dx_steps` has the sign of x_offset and only applies outside center mode */
 void viewport_scroll(const Viewport *viewport, ViewerCursor *mark,
     double dx_steps, double dy_steps);
 /* Scrolls `pages` * steps */
@@ -82,6 +78,8 @@ void viewport_fit_width(const Viewport *viewport, ViewerCursor *mark);
 void viewport_fit_height(const Viewport *viewport, ViewerCursor *mark);
 /* Centres the page, clamped to the document, and keeps the zoom */
 void viewport_goto_page(const Viewport *viewport, ViewerCursor *mark, int page);
+void viewport_turn_pages(const Viewport *viewport, ViewerCursor *mark,
+    int pages);
 /*
  * Fits the page's height, then puts the destination line at the view's top,
  * or centres the page without one. `top` is measured from the bottom of the
@@ -89,9 +87,7 @@ void viewport_goto_page(const Viewport *viewport, ViewerCursor *mark, int page);
  */
 void viewport_goto_dest(const Viewport *viewport, ViewerCursor *mark,
     int page, bool has_top, double top);
-/*
- * Brings a Mark from elsewhere, such as the Mark store, into range: clamps
- * its page and position, caps its scale at max_scale (keeping one below
- * min_scale) and centres it in center mode. A Mark in range is unchanged.
- */
+/* On: moves the Mark to the page at the view's centre */
+void viewport_toggle_slide_mode(const Viewport *viewport, ViewerCursor *mark);
+/* Brings a Mark into valid range */
 void viewport_settle(const Viewport *viewport, ViewerCursor *mark);

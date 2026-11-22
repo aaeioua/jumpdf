@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SCHEMA_VERSION 2
+#define SCHEMA_VERSION 3
 #define BUSY_TIMEOUT_MS 5000
 
 #define SCHEMA_V2_SQL \
@@ -34,6 +34,10 @@
     "    dark_mode INTEGER NOT NULL," \
     "    PRIMARY KEY (uri, group_index, mark_index)" \
     ") WITHOUT ROWID;"
+
+/* Add slide mode */
+#define MIGRATION_V2_V3_SQL \
+    "ALTER TABLE mark ADD COLUMN slide_mode INTEGER NOT NULL DEFAULT 0;"
 
 /* migrations[v] moves the schema from version v to v + 1 */
 static const char *const migrations[SCHEMA_VERSION] = {
@@ -68,6 +72,7 @@ static const char *const migrations[SCHEMA_VERSION] = {
         "DROP TABLE cursor;"
         "DROP TABLE cursor_group;"
         "DROP TABLE mark_manager;",
+    [2] = MIGRATION_V2_V3_SQL,
 };
 
 typedef enum {
@@ -90,7 +95,7 @@ static const char *const statement_sql[N_STATEMENTS] = {
         "    FROM mark_group WHERE uri = ?1;",
     [STMT_LOAD_MARKS] =
         "SELECT group_index, mark_index, page, x_offset, y_offset, scale,"
-        "       center_mode, dark_mode"
+        "       center_mode, dark_mode, slide_mode"
         "    FROM mark WHERE uri = ?1;",
     [STMT_DELETE_MARKS] = "DELETE FROM mark WHERE uri = ?1;",
     [STMT_DELETE_GROUPS] = "DELETE FROM mark_group WHERE uri = ?1;",
@@ -102,8 +107,9 @@ static const char *const statement_sql[N_STATEMENTS] = {
         "    VALUES (?1, ?2, ?3, ?4);",
     [STMT_SAVE_MARK] =
         "INSERT INTO mark (uri, group_index, mark_index, page, x_offset,"
-        "                  y_offset, scale, center_mode, dark_mode)"
-        "    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);",
+        "                  y_offset, scale, center_mode, dark_mode,"
+        "                  slide_mode)"
+        "    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);",
 };
 
 struct MarkStore {
@@ -314,8 +320,10 @@ static gboolean migrate(sqlite3 *db, const char *path, GError **error)
             return FALSE;
         }
 
+        /* A new store gets the same schema as a migrated one */
         if (!has_data) {
-            return run_migration(db, 0, SCHEMA_V2_SQL, SCHEMA_VERSION, error);
+            return run_migration(db, 0, SCHEMA_V2_SQL MIGRATION_V2_V3_SQL,
+                SCHEMA_VERSION, error);
         }
     }
 
@@ -540,7 +548,8 @@ static gboolean load_marks(MarkStore *store, const char *uri,
             finite_or(sqlite3_column_double(stmt, 4), 0.0),
             isfinite(scale) && scale > 0.0 ? scale : 1.0,
             sqlite3_column_int(stmt, 6) != 0,
-            sqlite3_column_int(stmt, 7) != 0);
+            sqlite3_column_int(stmt, 7) != 0,
+            sqlite3_column_int(stmt, 8) != 0);
     }
 
     return finish(store, stmt, rc, error);
@@ -597,6 +606,7 @@ static gboolean save_group(MarkStore *store, const char *uri,
         sqlite3_bind_double(stmt, 7, mark->scale);
         sqlite3_bind_int(stmt, 8, mark->center_mode);
         sqlite3_bind_int(stmt, 9, mark->dark_mode);
+        sqlite3_bind_int(stmt, 10, mark->slide_mode);
         if (!run(store, stmt, error)) {
             return FALSE;
         }

@@ -10,6 +10,7 @@ typedef enum StatuslineComponent {
     STATUSLINE_COMPONENT_MARK_SELECTION,
     STATUSLINE_COMPONENT_PENDING_KEYS,
     STATUSLINE_COMPONENT_SEARCH,
+    STATUSLINE_COMPONENT_SLIDE_MODE,
 } StatuslineComponent;
 
 typedef enum {
@@ -29,6 +30,7 @@ typedef struct {
     int n_pages;
     double scale;
     gboolean center_mode;
+    gboolean slide_mode;
     unsigned int group;       /* 0-based Group index */
     unsigned int mark;        /* 0-based Mark index */
     const char *pending_keys;

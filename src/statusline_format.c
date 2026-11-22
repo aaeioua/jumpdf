@@ -26,6 +26,8 @@ static gchar *statusline_component_format(StatuslineComponent component,
         return g_strdup(state->pending_keys);
     case STATUSLINE_COMPONENT_SEARCH:
         return statusline_search_format(state);
+    case STATUSLINE_COMPONENT_SLIDE_MODE:
+        return state->slide_mode ? g_strdup("Slide") : NULL;
     default:
         return NULL;
     }

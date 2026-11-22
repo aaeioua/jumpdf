@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdlib.h>
 
 #include <gtk/gtk.h>
@@ -13,6 +14,10 @@
  */
 #define MAX_SEQUENCE_KEYS (1 + MAX_COUNT_DIGITS + 1)
 #define MAX_SEQUENCES 2
+/* A scroll event this long after the one before starts a new swipe */
+#define SWIPE_GAP_MS 250
+/* A swipe turns its page once it has moved this far in surface pixels */
+#define SWIPE_TURN_PIXELS 20.0
 
 typedef enum {
     COMMAND_NONE,
@@ -28,6 +33,7 @@ typedef enum {
     COMMAND_SEARCH_PREVIOUS,
     COMMAND_RESET_ZOOM,
     COMMAND_TOGGLE_CENTER_MODE,
+    COMMAND_TOGGLE_SLIDE_MODE,
     COMMAND_TOGGLE_DARK_MODE,
     COMMAND_FIT_WIDTH,
     COMMAND_FIT_HEIGHT,
@@ -110,15 +116,16 @@ static const Binding bindings[] = {
     {COMMAND_MOVE_RIGHT, {"l", "Right"}, "Move right (not in center mode)", 1, NORMAL, COUNTED_REPEATABLE},
     {COMMAND_HALF_PAGE_DOWN, {"d", "PgDn"}, "Move down half a page", 1, NORMAL, COUNTED_REPEATABLE},
     {COMMAND_HALF_PAGE_UP, {"u", "PgUp"}, "Move up half a page", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_ZOOM_IN, {"+"}, "Zoom in", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_ZOOM_OUT, {"-"}, "Zoom out", 1, NORMAL, COUNTED_REPEATABLE},
+    {COMMAND_ZOOM_IN, {"+"}, "Zoom in (not in slide mode)", 1, NORMAL, COUNTED_REPEATABLE},
+    {COMMAND_ZOOM_OUT, {"-"}, "Zoom out (not in slide mode)", 1, NORMAL, COUNTED_REPEATABLE},
     {COMMAND_SEARCH_NEXT, {"n"}, "Go to the next page containing the search text", 1, NORMAL, COUNTED_REPEATABLE},
     {COMMAND_SEARCH_PREVIOUS, {"N"}, "Go to the previous page containing the search text", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_RESET_ZOOM, {"0"}, "Reset zoom", 0, NORMAL, 0},
+    {COMMAND_RESET_ZOOM, {"0"}, "Reset zoom (not in slide mode)", 0, NORMAL, 0},
     {COMMAND_TOGGLE_CENTER_MODE, {"c"}, "Toggle center mode", 0, NORMAL, 0},
+    {COMMAND_TOGGLE_SLIDE_MODE, {"S"}, "Toggle slide mode", 0, NORMAL, 0},
     {COMMAND_TOGGLE_DARK_MODE, {"b"}, "Toggle dark mode", 0, NORMAL, 0},
-    {COMMAND_FIT_WIDTH, {"s"}, "Fit horizontally to page", 0, NORMAL, 0},
-    {COMMAND_FIT_HEIGHT, {"a"}, "Fit vertically to page", 0, NORMAL, 0},
+    {COMMAND_FIT_WIDTH, {"s"}, "Fit horizontally to page (not in slide mode)", 0, NORMAL, 0},
+    {COMMAND_FIT_HEIGHT, {"a"}, "Fit vertically to page (not in slide mode)", 0, NORMAL, 0},
     {COMMAND_FIRST_PAGE, {"gg", "Home"}, "Go to the first page", 0, NORMAL, 0},
     {COMMAND_LAST_PAGE, {"G", "End"}, "Go to the last page", 0, NORMAL, 0},
     {COMMAND_GOTO_PAGE, {"<number>G"}, "Go to page <number>", 0, NORMAL, 0},
@@ -210,6 +217,13 @@ struct Input {
     gboolean link_numbers_shown;
     Command last;
     Command last_jump;
+    /* In notches */
+    double scroll_total_x;
+    double scroll_total_y;
+    gboolean swiping;
+    /* The swipe has turned its page, so the rest of it is ignored */
+    gboolean swipe_turned;
+    guint32 last_scroll_time;
 };
 
 static InputRequest dispatch(Input *input, Viewer *viewer, guint keyval);
@@ -223,10 +237,15 @@ static Token next_token(const char **cursor);
 static InputRequest run_binding(Input *input, Viewer *viewer,
     const Binding *binding, Command command);
 static InputRequest execute(Input *input, Viewer *viewer, Command command);
+static int page_turn_direction(CommandKind kind);
 static void clear_pending(Input *input);
 static void update_pending_text(Input *input);
 static gboolean is_digit(guint keyval);
 static gboolean is_modifier(guint keyval);
+static int take_wheel_pages(Input *input);
+static int take_swipe_page(Input *input);
+static void reset_swipe(Input *input);
+static void reset_scroll_totals(Input *input);
 
 Input *input_new(void)
 {
@@ -260,18 +279,53 @@ InputRequest input_feed(Input *input, Viewer *viewer, guint keyval)
     return request;
 }
 
-void input_scroll(Input *input, Viewer *viewer, double dx, double dy,
-    gboolean zoom)
+void input_scroll(Input *input, Viewer *viewer, const InputScroll *scroll)
 {
-    UNUSED(input);
-
     ViewerCursor *mark = viewer_current_mark(viewer);
+    const guint32 since_last = scroll->time - input->last_scroll_time;
 
-    if (zoom) {
-        viewport_zoom(viewer->viewport, mark, -dy);
-    } else {
-        viewport_scroll(viewer->viewport, mark, -dx, dy);
+    if (scroll->zoom && mark->slide_mode) {
+        return;
     }
+
+    input->last_scroll_time = scroll->time;
+
+    if (!mark->slide_mode) {
+        reset_scroll_totals(input);
+        if (scroll->zoom) {
+            viewport_zoom(viewer->viewport, mark, -scroll->dy);
+        } else {
+            viewport_scroll(viewer->viewport, mark, -scroll->dx, scroll->dy);
+        }
+        return;
+    }
+
+    const gboolean swipe = input->swiping && scroll->pixels;
+
+    if (swipe && since_last >= SWIPE_GAP_MS) {
+        reset_swipe(input);
+    }
+
+    const double notch = scroll->pixels ? SWIPE_TURN_PIXELS : 1.0;
+    input->scroll_total_x += scroll->dx / notch;
+    input->scroll_total_y += scroll->dy / notch;
+
+    const int pages = swipe ? take_swipe_page(input) : take_wheel_pages(input);
+    if (pages != 0) {
+        viewport_turn_pages(viewer->viewport, mark, pages);
+    }
+}
+
+void input_scroll_begin(Input *input)
+{
+    input->swiping = TRUE;
+    reset_swipe(input);
+}
+
+void input_scroll_end(Input *input)
+{
+    input->swiping = FALSE;
+    reset_swipe(input);
 }
 
 const char *input_pending(const Input *input)
@@ -500,6 +554,13 @@ static InputRequest execute(Input *input, Viewer *viewer, Command command)
     ViewerCursor *mark = viewer_current_mark(viewer);
     const Viewport *viewport = viewer->viewport;
     const double count = command.count;
+    const int direction = page_turn_direction(command.kind);
+
+    /* In Slide mode, every movement Command turns pages instead */
+    if (mark->slide_mode && direction != 0) {
+        viewport_turn_pages(viewport, mark, direction * (int)command.count);
+        return INPUT_REQUEST_NONE;
+    }
 
     switch (command.kind) {
     case COMMAND_NONE:
@@ -539,6 +600,9 @@ static InputRequest execute(Input *input, Viewer *viewer, Command command)
         break;
     case COMMAND_TOGGLE_CENTER_MODE:
         viewer_cursor_toggle_center_mode(mark);
+        break;
+    case COMMAND_TOGGLE_SLIDE_MODE:
+        viewport_toggle_slide_mode(viewport, mark);
         break;
     case COMMAND_TOGGLE_DARK_MODE:
         viewer_cursor_toggle_dark_mode(mark);
@@ -625,6 +689,23 @@ static InputRequest execute(Input *input, Viewer *viewer, Command command)
     return INPUT_REQUEST_NONE;
 }
 
+/* +1 for a movement Command forward, -1 back, and 0 for any other Command */
+static int page_turn_direction(CommandKind kind)
+{
+    switch (kind) {
+    case COMMAND_MOVE_DOWN:
+    case COMMAND_HALF_PAGE_DOWN:
+    case COMMAND_MOVE_RIGHT:
+        return 1;
+    case COMMAND_MOVE_UP:
+    case COMMAND_HALF_PAGE_UP:
+    case COMMAND_MOVE_LEFT:
+        return -1;
+    default:
+        return 0;
+    }
+}
+
 static void clear_pending(Input *input)
 {
     input->n_keys = 0;
@@ -644,6 +725,43 @@ static void update_pending_text(Input *input)
 static gboolean is_digit(guint keyval)
 {
     return keyval >= GDK_KEY_0 && keyval <= GDK_KEY_9;
+}
+
+static int take_wheel_pages(Input *input)
+{
+    const double x = trunc(input->scroll_total_x);
+    const double y = trunc(input->scroll_total_y);
+
+    input->scroll_total_x -= x;
+    input->scroll_total_y -= y;
+
+    return (int)x + (int)y;
+}
+
+static int take_swipe_page(Input *input)
+{
+    const double x = input->scroll_total_x;
+    const double y = input->scroll_total_y;
+    const double total = fabs(x) > fabs(y) ? x : y;
+
+    if (input->swipe_turned || fabs(total) < 1) {
+        return 0;
+    }
+
+    input->swipe_turned = TRUE;
+    return total > 0 ? 1 : -1;
+}
+
+static void reset_swipe(Input *input)
+{
+    input->swipe_turned = FALSE;
+    reset_scroll_totals(input);
+}
+
+static void reset_scroll_totals(Input *input)
+{
+    input->scroll_total_x = 0;
+    input->scroll_total_y = 0;
 }
 
 /* As X11's IsModifierKey */

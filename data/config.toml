@@ -8,4 +8,4 @@
 # statusline_separator = " | "
 # statusline_left = ["Page", "Search", "Pending keys"]
 # statusline_middle = []
-# statusline_right = ["Center mode", "Scale", "Mark selection"]
+# statusline_right = ["Center mode", "Slide mode", "Scale", "Mark selection"]

@@ -42,7 +42,7 @@ The status line has a left, a middle and a right section. Each section shows its
 | --- | --- | --- |
 | `statusline_left` | Array of items | `["Page", "Search", "Pending keys"]` |
 | `statusline_middle` | Array of items | `[]` |
-| `statusline_right` | Array of items | `["Center mode", "Scale", "Mark selection"]` |
+| `statusline_right` | Array of items | `["Center mode", "Slide mode", "Scale", "Mark selection"]` |
 | `statusline_separator` | String | `" \| "` |
 
 `[]` leaves a section empty. An item name jumpdf doesn't recognize prints an error and is skipped, and the rest of the section still shows. Item names are case-sensitive.
@@ -53,5 +53,6 @@ The status line has a left, a middle and a right section. Each section shows its
 | `"Search"` | The search text and which match you are on. |
 | `"Pending keys"` | The keys of a command you have started typing. |
 | `"Center mode"` | `Center` while center mode is on. |
-| `"Scale"` | The current scale. |
+| `"Slide mode"` | `Slide` while slide mode is on. |
+| `"Scale"` | The scale the page is drawn at. |
 | `"Mark selection"` | The current group and mark as `group:mark`. |

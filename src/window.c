@@ -43,6 +43,10 @@ static gboolean on_key_pressed(GtkWidget *user_data, guint keyval,
                                GtkEventControllerKey *event_controller);
 static void on_scroll(GtkEventControllerScroll *controller, double dx,
                       double dy, gpointer user_data);
+static void on_scroll_begin(GtkEventControllerScroll *controller,
+                            gpointer user_data);
+static void on_scroll_end(GtkEventControllerScroll *controller,
+                          gpointer user_data);
 static void on_resize(GtkDrawingArea *area, int width, int height,
                       gpointer user_data);
 static void draw_function(GtkDrawingArea *area, cairo_t *cr, int width,
@@ -108,6 +112,10 @@ static void window_init(Window *win)
         gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
     g_signal_connect(win->scroll_controller, "scroll", G_CALLBACK(on_scroll),
         win);
+    g_signal_connect(win->scroll_controller, "scroll-begin",
+        G_CALLBACK(on_scroll_begin), win);
+    g_signal_connect(win->scroll_controller, "scroll-end",
+        G_CALLBACK(on_scroll_end), win);
     gtk_widget_add_controller(GTK_WIDGET(win),
         GTK_EVENT_CONTROLLER(win->scroll_controller));
 
@@ -463,8 +471,9 @@ static void window_update_statusline(Window *win)
     StatuslineState state = {
         .page = mark->current_page,
         .n_pages = win->viewer->info->n_pages,
-        .scale = mark->scale,
+        .scale = viewport_scale(win->viewer->viewport, mark),
         .center_mode = mark->center_mode,
+        .slide_mode = mark->slide_mode,
         .group = group_selection_current_group(win->selection),
         .mark = group_selection_current_mark_index(win->selection),
         .pending_keys = input_pending(win->input),
@@ -527,11 +536,34 @@ static void on_scroll(GtkEventControllerScroll *controller, double dx,
         gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller));
     if (event) {
         state = gdk_event_get_modifier_state(event);
-        input_scroll(win->input, win->viewer, dx, dy,
-            state == GDK_CONTROL_MASK);
+        const InputScroll scroll = {
+            .dx = dx,
+            .dy = dy,
+            .zoom = state == GDK_CONTROL_MASK,
+            .pixels = gtk_event_controller_scroll_get_unit(controller) ==
+                GDK_SCROLL_UNIT_SURFACE,
+            .time = gdk_event_get_time(event),
+        };
+        input_scroll(win->input, win->viewer, &scroll);
     }
 
     window_redraw_document_windows(win);
+}
+
+static void on_scroll_begin(GtkEventControllerScroll *controller,
+    gpointer user_data)
+{
+    UNUSED(controller);
+
+    input_scroll_begin(((Window *)user_data)->input);
+}
+
+static void on_scroll_end(GtkEventControllerScroll *controller,
+    gpointer user_data)
+{
+    UNUSED(controller);
+
+    input_scroll_end(((Window *)user_data)->input);
 }
 
 static void on_resize(GtkDrawingArea *area, int width, int height,
@@ -544,6 +576,7 @@ static void on_resize(GtkDrawingArea *area, int width, int height,
     win = (Window *)user_data;
 
     viewport_set_view_size(win->viewer->viewport, width, height);
+    window_update_statusline(win);
 
     if (win->fit_width_once_sized && width > 0) {
         win->fit_width_once_sized = false;

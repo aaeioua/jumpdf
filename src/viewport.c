@@ -15,11 +15,15 @@ struct Viewport {
 static bool rules_are_valid(const ViewportRules *rules);
 static int clamp_page(const Viewport *viewport, int page);
 static void bring_into_range(const Viewport *viewport, ViewerCursor *mark);
+static int page_at_centre(const Viewport *viewport, int page,
+    double y_offset);
 static double span_from(const Viewport *viewport, int page, double y_offset);
 static void place_below_centre(const Viewport *viewport, ViewerCursor *mark,
     int page, double distance);
 static void visible_range(const Viewport *viewport, int current_page,
     double current_top, ViewportLayout *layout);
+static ViewportLayout slide_layout(const Viewport *viewport, int page,
+    double scale);
 
 Viewport *viewport_new(const ViewportSize *page_sizes, int n_pages,
     const ViewportRules *rules)
@@ -75,12 +79,31 @@ ViewportSize viewport_get_page_size(const Viewport *viewport, int page)
     return viewport->page_sizes[clamp_page(viewport, page)];
 }
 
+double viewport_scale(const Viewport *viewport, const ViewerCursor *mark)
+{
+    if (!mark->slide_mode || viewport->view_width <= 0 ||
+        viewport->view_height <= 0) {
+        return mark->scale;
+    }
+
+    const ViewportSize page = viewport_get_page_size(viewport,
+        mark->current_page);
+    const double fit = MIN(viewport->view_width / page.width,
+        viewport->view_height / page.height);
+    return MIN(fit, viewport->max_scale);
+}
+
 ViewportLayout viewport_layout(const Viewport *viewport,
     const ViewerCursor *mark)
 {
     const int steps = viewport->rules.steps;
     const int current_page = clamp_page(viewport, mark->current_page);
-    const double scale = mark->scale;
+    const double scale = viewport_scale(viewport, mark);
+
+    if (mark->slide_mode) {
+        return slide_layout(viewport, current_page, scale);
+    }
+
     const double x_offset = mark->center_mode ? 0.0 : mark->x_offset;
 
     const double current_height = viewport->page_sizes[current_page].height;
@@ -129,6 +152,10 @@ ViewportRect viewport_layout_page_rect(const Viewport *viewport,
 void viewport_scroll(const Viewport *viewport, ViewerCursor *mark,
     double dx_steps, double dy_steps)
 {
+    if (mark->slide_mode) {
+        return;
+    }
+
     if (!mark->center_mode) {
         mark->x_offset += dx_steps;
     }
@@ -145,6 +172,10 @@ void viewport_scroll_pages(const Viewport *viewport, ViewerCursor *mark,
 void viewport_zoom(const Viewport *viewport, ViewerCursor *mark,
     double zoom_steps)
 {
+    if (mark->slide_mode) {
+        return;
+    }
+
     const double scale = mark->scale + zoom_steps * viewport->rules.scale_step;
 
     /* Zooming out of a fit below min_scale stays where it is */
@@ -156,12 +187,20 @@ void viewport_zoom(const Viewport *viewport, ViewerCursor *mark,
 
 void viewport_reset_zoom(const Viewport *viewport, ViewerCursor *mark)
 {
+    if (mark->slide_mode) {
+        return;
+    }
+
     mark->scale = MAX(1.0, viewport->rules.min_scale);
     bring_into_range(viewport, mark);
 }
 
 void viewport_fit_width(const Viewport *viewport, ViewerCursor *mark)
 {
+    if (mark->slide_mode) {
+        return;
+    }
+
     ViewportLayout layout = viewport_layout(viewport, mark);
     if (viewport->view_width > 0 && layout.max_page_width > 0) {
         mark->scale = viewport->view_width / layout.max_page_width;
@@ -172,6 +211,10 @@ void viewport_fit_width(const Viewport *viewport, ViewerCursor *mark)
 
 void viewport_fit_height(const Viewport *viewport, ViewerCursor *mark)
 {
+    if (mark->slide_mode) {
+        return;
+    }
+
     const ViewportSize page = viewport_get_page_size(viewport,
         mark->current_page);
     if (viewport->view_height > 0 && page.height > 0) {
@@ -188,6 +231,28 @@ void viewport_goto_page(const Viewport *viewport, ViewerCursor *mark, int page)
     bring_into_range(viewport, mark);
 }
 
+void viewport_turn_pages(const Viewport *viewport, ViewerCursor *mark,
+    int pages)
+{
+    const int page = mark->current_page + pages;
+    viewport_goto_page(viewport, mark,
+        CLAMP(page, 0, viewport->n_pages - 1));
+}
+
+void viewport_toggle_slide_mode(const Viewport *viewport, ViewerCursor *mark)
+{
+    if (mark->slide_mode) {
+        mark->scale = viewport_scale(viewport, mark);
+        mark->slide_mode = false;
+        mark->x_offset = 0;
+        mark->y_offset = 0;
+    } else {
+        mark->slide_mode = true;
+    }
+
+    bring_into_range(viewport, mark);
+}
+
 void viewport_settle(const Viewport *viewport, ViewerCursor *mark)
 {
     bring_into_range(viewport, mark);
@@ -196,6 +261,11 @@ void viewport_settle(const Viewport *viewport, ViewerCursor *mark)
 void viewport_goto_dest(const Viewport *viewport, ViewerCursor *mark,
     int page, bool has_top, double top)
 {
+    if (mark->slide_mode) {
+        viewport_goto_page(viewport, mark, page);
+        return;
+    }
+
     mark->current_page = clamp_page(viewport, page);
     mark->y_offset = 0;
     viewport_fit_height(viewport, mark);
@@ -221,11 +291,6 @@ static int clamp_page(const Viewport *viewport, int page)
     return CLAMP(page, 0, viewport->n_pages - 1);
 }
 
-/*
- * Ends every motion function: clamps the vertical position, as one number, to
- * half a page beyond either end of the document and splits it back into a
- * page and an offset. Also caps the scale and centres in center mode.
- */
 static void bring_into_range(const Viewport *viewport, ViewerCursor *mark)
 {
     const int steps = viewport->rules.steps;
@@ -255,6 +320,28 @@ static void bring_into_range(const Viewport *viewport, ViewerCursor *mark)
     if (mark->center_mode) {
         mark->x_offset = 0;
     }
+
+    if (mark->slide_mode) {
+        mark->current_page = page_at_centre(viewport, page, y_offset);
+        mark->x_offset = 0;
+        mark->y_offset = 0;
+    }
+}
+
+/* The next page once the bottom edge of `page` has passed the centre */
+static int page_at_centre(const Viewport *viewport, int page,
+    double y_offset)
+{
+    if (y_offset <= 0 || page == viewport->n_pages - 1) {
+        return page;
+    }
+
+    const double height = viewport->page_sizes[page].height;
+    const double next_height = viewport->page_sizes[page + 1].height;
+    const double bottom_at_centre = viewport->rules.steps * height /
+        (height + next_height);
+
+    return y_offset < bottom_at_centre ? page : page + 1;
 }
 
 /*
@@ -313,4 +400,19 @@ static void visible_range(const Viewport *viewport, int current_page,
     layout->from = from;
     layout->to = to;
     layout->stack_top = top;
+}
+
+static ViewportLayout slide_layout(const Viewport *viewport, int page,
+    double scale)
+{
+    const ViewportSize size = viewport->page_sizes[page];
+
+    return (ViewportLayout){
+        .from = page,
+        .to = page,
+        .scale = scale,
+        .max_page_width = size.width,
+        .stack_top = round((viewport->view_height - scale * size.height) / 2.0),
+        .column_left = round((viewport->view_width - scale * size.width) / 2.0),
+    };
 }

@@ -10,14 +10,16 @@ ViewerCursor *viewer_cursor_new(int current_page,
                                 double y_offset,
                                 double scale,
                                 bool center_mode,
-                                bool dark_mode)
+                                bool dark_mode,
+                                bool slide_mode)
 {
     ViewerCursor *cursor = malloc(sizeof(ViewerCursor));
     if (cursor == NULL) {
         return NULL;
     }
 
-    viewer_cursor_init(cursor, current_page, x_offset, y_offset, scale, center_mode, dark_mode);
+    viewer_cursor_init(cursor, current_page, x_offset, y_offset, scale,
+        center_mode, dark_mode, slide_mode);
 
     return cursor;
 }
@@ -29,7 +31,8 @@ ViewerCursor *viewer_cursor_copy(ViewerCursor *cursor)
                              cursor->y_offset,
                              cursor->scale,
                              cursor->center_mode,
-                             cursor->dark_mode);
+                             cursor->dark_mode,
+                             cursor->slide_mode);
 }
 
 void viewer_cursor_init(ViewerCursor *cursor,
@@ -38,7 +41,8 @@ void viewer_cursor_init(ViewerCursor *cursor,
                         double y_offset,
                         double scale,
                         bool center_mode,
-                        bool dark_mode)
+                        bool dark_mode,
+                        bool slide_mode)
 {
     cursor->current_page = current_page;
     cursor->x_offset = x_offset;
@@ -46,6 +50,7 @@ void viewer_cursor_init(ViewerCursor *cursor,
     cursor->scale = scale;
     cursor->center_mode = center_mode;
     cursor->dark_mode = dark_mode;
+    cursor->slide_mode = slide_mode;
 }
 
 void viewer_cursor_destroy(ViewerCursor *cursor)

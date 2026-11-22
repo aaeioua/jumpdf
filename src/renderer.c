@@ -282,7 +282,7 @@ static gboolean renderer_draw_page(Renderer *renderer, cairo_t *cr,
             matches, n_matches);
     }
 
-    if (page_idx > 0) {
+    if (page_idx > 0 && !viewer_current_mark(viewer)->slide_mode) {
         /* Draw page separator */
         cairo_save(cr);
         cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);

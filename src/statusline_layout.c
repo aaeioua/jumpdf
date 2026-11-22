@@ -14,6 +14,8 @@ StatuslineComponent statusline_component_from_str(const char *str)
         return STATUSLINE_COMPONENT_PENDING_KEYS;
     } else if (g_strcmp0(str, "Search") == 0) {
         return STATUSLINE_COMPONENT_SEARCH;
+    } else if (g_strcmp0(str, "Slide mode") == 0) {
+        return STATUSLINE_COMPONENT_SLIDE_MODE;
     } else {
         return 0;
     }

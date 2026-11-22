@@ -32,17 +32,23 @@ typedef struct {
     int indent;
 } InputHelpRow;
 
+typedef struct {
+    double dx, dy;
+    gboolean zoom;
+    /* dx and dy in surface pixel units */
+    gboolean pixels;
+    /* The event's time, in milliseconds */
+    guint32 time;
+} InputScroll;
+
 Input *input_new(void);
 void input_free(Input *input);
 
 /* Applies the Command `keyval` completes, if any, to the Viewer */
 InputRequest input_feed(Input *input, Viewer *viewer, guint keyval);
-/*
- * Scrolls the current Mark by (dx, dy), or with `zoom` scales it by dy steps.
- * Leaves the pending keys, the Count and the last Command alone.
- */
-void input_scroll(Input *input, Viewer *viewer, double dx, double dy,
-    gboolean zoom);
+void input_scroll(Input *input, Viewer *viewer, const InputScroll *scroll);
+void input_scroll_begin(Input *input);
+void input_scroll_end(Input *input);
 /* What has been typed so far. Valid until the next input_feed. */
 const char *input_pending(const Input *input);
 /* TRUE while the link numbers show */

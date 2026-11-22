@@ -328,6 +328,7 @@ static void statusline_section_load_default_right(GArray *section)
 {
     static const StatuslineComponent components[] = {
         STATUSLINE_COMPONENT_CENTER_MODE,
+        STATUSLINE_COMPONENT_SLIDE_MODE,
         STATUSLINE_COMPONENT_SCALE,
         STATUSLINE_COMPONENT_MARK_SELECTION,
     };
