@@ -13,8 +13,11 @@
 
 Config *g_config = NULL;
 
+static void config_reset_keymap(Config *config);
 static void config_parse(Config *config, FILE *fp);
 static void config_parse_settings(Config *config, const toml_table_t *settings);
+static void config_parse_keybindings(Keymap *keymap,
+    const toml_table_t *keybindings);
 static gchar *settings_string(const toml_table_t *settings, const char *key,
     const char *fallback);
 static int settings_int(const toml_table_t *settings, const char *key,
@@ -60,6 +63,7 @@ void config_init(Config *config)
     config->auto_reload = DEFAULT_AUTO_RELOAD;
 
     statusline_layout_init(&config->statusline);
+    config->keymap = keymap_new();
 }
 
 void config_destroy(Config *config)
@@ -70,6 +74,7 @@ void config_destroy(Config *config)
     }
 
     statusline_layout_clear(&config->statusline);
+    g_clear_pointer(&config->keymap, keymap_free);
 }
 
 void config_set_file_chooser_initial_folder_path(Config *config, gchar *file_chooser_initial_folder_path)
@@ -143,6 +148,14 @@ void config_load_default(Config *config)
         statusline_section_keys[i].load_default(
             config->statusline.sections[statusline_section_keys[i].section]);
     }
+
+    config_reset_keymap(config);
+}
+
+static void config_reset_keymap(Config *config)
+{
+    keymap_free(config->keymap);
+    config->keymap = keymap_new();
 }
 
 static void config_parse(Config *config, FILE *fp)
@@ -150,6 +163,7 @@ static void config_parse(Config *config, FILE *fp)
     toml_table_t *conf;
     char errbuf[256];
     toml_table_t *settings;
+    toml_table_t *keybindings;
 
     conf = toml_parse_file(fp, errbuf, sizeof(errbuf));
     if (conf == 0) {
@@ -161,8 +175,14 @@ static void config_parse(Config *config, FILE *fp)
     settings = toml_table_in(conf, "Settings");
     if (settings) {
         config_parse_settings(config, settings);
+        config_reset_keymap(config);
     } else {
         config_load_default(config);
+    }
+
+    keybindings = toml_table_in(conf, "Keybindings");
+    if (keybindings) {
+        config_parse_keybindings(config->keymap, keybindings);
     }
 
     toml_free(conf);
@@ -191,6 +211,40 @@ static void config_parse_settings(Config *config, const toml_table_t *settings)
             config->statusline.sections[statusline_section_keys[i].section],
             statusline_section_keys[i].load_default);
     }
+}
+
+static void config_parse_keybindings(Keymap *keymap,
+    const toml_table_t *keybindings)
+{
+    const char *name;
+
+    for (int i = 0; (name = toml_key_in(keybindings, i)) != NULL; i++) {
+        toml_array_t *array = toml_array_in(keybindings, name);
+        GPtrArray *keys;
+
+        if (array == NULL) {
+            g_printerr("Error parsing \"%s\". Using default value.\n", name);
+            continue;
+        }
+
+        keys = g_ptr_array_new_with_free_func(free);
+        for (int k = 0; k < toml_array_nelem(array); k++) {
+            toml_datum_t datum = toml_string_at(array, k);
+
+            if (datum.ok) {
+                g_ptr_array_add(keys, datum.u.s);
+            } else {
+                g_printerr("Error: %s[%d] is not a string. Skipping.\n", name,
+                    k);
+            }
+        }
+        g_ptr_array_add(keys, NULL);
+
+        keymap_set(keymap, name, (const char *const *)keys->pdata);
+        g_ptr_array_free(keys, TRUE);
+    }
+
+    keymap_resolve(keymap);
 }
 
 static gchar *settings_string(const toml_table_t *settings, const char *key,

@@ -2,6 +2,7 @@
 
 #include <glib.h>
 
+#include "keymap.h"
 #include "viewer.h"
 
 /*
@@ -28,12 +29,6 @@ typedef enum {
 } InputRequest;
 
 typedef struct {
-    gchar *keys;
-    const char *description;
-    int indent;
-} InputHelpRow;
-
-typedef struct {
     double dx, dy;
     gboolean zoom;
     /* dx and dy in surface pixel units */
@@ -42,7 +37,7 @@ typedef struct {
     guint32 time;
 } InputScroll;
 
-Input *input_new(void);
+Input *input_new(const Keymap *keymap);
 void input_free(Input *input);
 
 /* Applies the Command `keyval` completes, if any, to the Viewer */
@@ -55,7 +50,3 @@ const char *input_pending(const Input *input);
 /* TRUE while the link numbers show */
 gboolean input_link_numbers_shown(const Input *input);
 unsigned int input_request_index(const Input *input);
-
-/* One row per binding table row, in table order. */
-GArray *input_help(void);
-void input_help_free(GArray *rows);

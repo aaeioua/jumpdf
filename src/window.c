@@ -99,7 +99,7 @@ static void window_init(Window *win)
     win->selection = NULL;
     win->viewer = NULL;
     win->renderer = NULL;
-    win->input = input_new();
+    win->input = input_new(g_config->keymap);
     win->outline_panel = NULL;
     win->fit_width_once_sized = false;
 
@@ -343,9 +343,9 @@ static void window_show_help_dialog(Window *win)
     gtk_widget_set_margin_end(keybindings_grid, margin);
     gtk_box_append(GTK_BOX(text_box), keybindings_grid);
 
-    help_rows = input_help();
+    help_rows = keymap_help(g_config->keymap);
     for (guint i = 0; i < help_rows->len; i++) {
-        const InputHelpRow *row = &g_array_index(help_rows, InputHelpRow, i);
+        const KeymapHelpRow *row = &g_array_index(help_rows, KeymapHelpRow, i);
 
         key_label = gtk_label_new(row->keys);
         description_label = gtk_label_new(row->description);
@@ -358,7 +358,7 @@ static void window_show_help_dialog(Window *win)
         gtk_grid_attach(GTK_GRID(keybindings_grid), key_label, 0, i, 1, 1);
         gtk_grid_attach(GTK_GRID(keybindings_grid), description_label, 1, i, 1, 1);
     }
-    input_help_free(help_rows);
+    keymap_help_free(help_rows);
 
     gtk_window_present(GTK_WINDOW(dialog));
 }

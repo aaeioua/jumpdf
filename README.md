@@ -90,41 +90,7 @@ jumpdf <pdf_file1> <pdf_file2> ...
 
 ### Keybindings
 
-- <kbd>\<number>\<command></kbd> (repeats \<command> \<number> times)
-  - <kbd>j</kbd>/<kbd>Down</kbd>, <kbd>k</kbd>/<kbd>Up</kbd> (Move down, up)
-  - <kbd>h</kbd>/<kbd>Left</kbd>, <kbd>l</kbd>/<kbd>Right</kbd> (Move left, right. Must not be in center mode)
-  - <kbd>d</kbd>/<kbd>PgDn</kbd>, <kbd>u</kbd>/<kbd>PgUp</kbd> (Move down, up half a page)
-  - <kbd>+</kbd>, <kbd>-</kbd> (Zoom in, out. Not in slide mode)
-  - <kbd>n</kbd>, <kbd>N</kbd> (Go to the next, previous page containing the search text)
-- <kbd>0</kbd> (Reset zoom. Not in slide mode)
-- <kbd>c</kbd> (Toggle center mode)
-- <kbd>S</kbd> (Toggle slide mode)
-- <kbd>b</kbd> (Toggle dark mode)
-- <kbd>s</kbd> (Fit horizontally to page. Not in slide mode)
-- <kbd>a</kbd> (Fit vertically to page. Not in slide mode)
-- <kbd>gg</kbd>/<kbd>Home</kbd>, <kbd>G</kbd>/<kbd>End</kbd>, <kbd>\<number>G</kbd> (Goto first, last page, page \<number>)
-- <kbd>f</kbd> (Show link numbers) + <kbd>\<number></kbd> + <kbd>Enter</kbd> (Execute link)
-- <kbd>m\<1-9></kbd> (Set current mark to \<1-9>. If the mark hasn't been set, it will be set to the current cursor)
-- <kbd>mn</kbd> (Switch to previous mark)
-- <kbd>mc\<1-9></kbd> (Clear mark \<1-9>)
-- <kbd>ms\<1-9></kbd> (Swap current mark with mark \<1-9> and switch to it)
-- <kbd>mo\<1-9></kbd> (Overwrite mark \<1-9> with the current cursor and switch to it)
-- <kbd>g\<1-9></kbd> (Set current group to \<1-9>. If the current mark of the group hasn't been set, it will be set to the current cursor)
-- <kbd>gn</kbd> (Switch to previous group)
-- <kbd>gs\<1-9></kbd> (Swap current group with group \<1-9> and switch to it)
-- <kbd>go\<1-9></kbd> (Overwrite group \<1-9> with the current group and switch to it)
-- <kbd>gw\<1-9></kbd> (Open group \<1-9> in a new window)
-- <kbd>.</kbd> (Repeat last command (zoom, scroll, search or switch to previous mark or group))
-- <kbd>,</kbd> (Repeat last jump command (switch to previous mark or group))
-- <kbd>/</kbd>, <kbd>Esc</kbd> (Show/hide search dialog. <kbd>Enter</kbd> goes to the first page from the current one that contains the text)
-- <kbd>o</kbd> (Open file chooser)
-- <kbd>R</kbd> (Reload the document)
-- <kbd>Tab</kbd> (Toggle table of contents)
-  - <kbd>j</kbd>, <kbd>k</kbd> (Move down, up)
-  - <kbd>/</kbd>, <kbd>Esc</kbd> (Focus/unfocus search entry)
-  - <kbd>Enter</kbd> (Goto selected page)
-- <kbd>F11</kbd> (Toggle fullscreen)
-- <kbd>?</kbd> (Show help dialog)
+See [Keybindings in docs/configuration.md](docs/configuration.md#keybindings) or show the help dialog (default: <kbd>?</kbd>).
 
 ### Configuration
 

@@ -56,3 +56,72 @@ The status line has a left, a middle and a right section. Each section shows its
 | `"Slide mode"` | `Slide` while slide mode is on. |
 | `"Scale"` | The scale the page is drawn at. |
 | `"Mark selection"` | The current group and mark as `group:mark`. |
+
+## Keybindings
+
+`[Keybindings]` sets which keys run each command. Each entry maps a command's name to the full list of its keybindings. A command that's left out keeps its default keybindings. `[]` unbinds a command.
+
+### Commands
+
+| Command | Default Keybindings | Description |
+| --- | --- | --- |
+| `move_down` | `j`, `<Down>` | Move down |
+| `move_up` | `k`, `<Up>` | Move up |
+| `move_left` | `h`, `<Left>` | Move left (not in center mode) |
+| `move_right` | `l`, `<Right>` | Move right (not in center mode) |
+| `half_page_down` | `d`, `<PgDn>` | Move down half a page |
+| `half_page_up` | `u`, `<PgUp>` | Move up half a page |
+| `zoom_in` | `+` | Zoom in (not in slide mode) |
+| `zoom_out` | `-` | Zoom out (not in slide mode) |
+| `search_next` | `n` | Go to the next page containing the search text |
+| `search_previous` | `N` | Go to the previous page containing the search text |
+| `reset_zoom` | `0` | Reset zoom (not in slide mode) |
+| `toggle_center_mode` | `c` | Toggle center mode |
+| `toggle_slide_mode` | `S` | Toggle slide mode |
+| `toggle_dark_mode` | `b` | Toggle dark mode |
+| `fit_width` | `s` | Fit horizontally to page (not in slide mode) |
+| `fit_height` | `a` | Fit vertically to page (not in slide mode) |
+| `first_page` | `gg`, `<Home>` | Go to the first page |
+| `last_page` | `G`, `<End>` | Go to the last page |
+| `goto_page` | `<number>G` | Go to page \<number> |
+| `follow_link` | `f<number><Enter>` | Show link numbers and follow link \<number> |
+| `switch_mark` | `m<1-9>` | Switch to mark \<1-9>, setting it to the current Mark if empty |
+| `previous_mark` | `mn` | Switch to the previous mark |
+| `clear_mark` | `mc<1-9>` | Clear mark \<1-9> |
+| `swap_mark` | `ms<1-9>` | Swap the current mark with mark \<1-9> and switch to it |
+| `overwrite_mark` | `mo<1-9>` | Overwrite mark \<1-9> with the current Mark and switch to it |
+| `switch_group` | `g<1-9>` | Switch to group \<1-9>, copying the current Mark if it has none |
+| `previous_group` | `gn` | Switch to the previous group |
+| `swap_group` | `gs<1-9>` | Swap the current group with group \<1-9> and switch to it |
+| `overwrite_group` | `go<1-9>` | Overwrite group \<1-9> with the current group and switch to it |
+| `open_group_window` | `gw<1-9>` | Open group \<1-9> in a new window |
+| `repeat` | `.` | Repeat the last zoom, scroll, search or jump command |
+| `repeat_jump` | `,` | Repeat the last jump command (previous mark or group) |
+| `show_search` | `/` | Show search dialog (Enter searches, Esc hides it) |
+| `open_file` | `o` | Open file chooser |
+| `reload` | `R` | Reload the document |
+| `toggle_outline` | `<Tab>` | Toggle table of contents |
+| `outline_next` | `j` | Move down in table of contents |
+| `outline_previous` | `k` | Move up in table of contents |
+| `outline_focus_filter` | `/` | Focus the outline filter (Esc returns to the outline) |
+| `outline_activate` | `<Enter>` | Go to the selected entry |
+| `toggle_fullscreen` | `<F11>` | Toggle fullscreen |
+| `show_help` | `?` | Show help dialog |
+
+### Notation
+
+- Any character stands for the key that types it.
+- `<Name>` is a named key. `Name` is one of the short names `Down`, `Up`, `Left`, `Right`, `PgDn`, `PgUp`, `Home`, `End`, `Tab`, `Enter`, `F11`, `Space`, `Esc` and `Backspace`, or any GDK key name: a name from [`gdk/gdkkeysyms.h`](https://gitlab.gnome.org/GNOME/gtk/-/blob/main/gdk/gdkkeysyms.h) without its `GDK_KEY_` prefix.
+- A `<` always starts a name, so the `<` key is written `<less>`.
+- `<1-9>` is the mark or group.
+- `<number>` is a number typed as part of the keybinding. A `<number>` at the start never starts with `0`.
+- A count is a number typed in front of a command to repeat it. `move_down`, `move_up`, `move_left`, `move_right`, `half_page_down`, `half_page_up`, `zoom_in`, `zoom_out`, `search_next` and `search_previous` take one, and it's never written in their keybindings.
+
+An invalid keybinding is skipped, and the rest of its array still applies.
+
+### Clashes
+
+Two keybindings clash when some keys complete both, or complete one while still being only the start of the other. Clashes are settled in two steps:
+
+1. Custom keybindings that clash are both dropped.
+2. Each custom keybinding removes every default keybinding it clashes with.

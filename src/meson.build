@@ -15,6 +15,7 @@ sources = [
     'viewer.c',
     'renderer.c',
     'input.c',
+    'keymap.c',
     'viewer_info.c',
     'document.c',
     'viewer_cursor.c',

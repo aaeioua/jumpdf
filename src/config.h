@@ -2,6 +2,7 @@
 
 #include <glib.h>
 
+#include "keymap.h"
 #include "statusline_layout.h"
 
 typedef struct Config {
@@ -12,6 +13,7 @@ typedef struct Config {
     gboolean auto_reload;
 
     StatuslineLayout statusline;
+    Keymap *keymap;
 } Config;
 
 extern Config *g_config;

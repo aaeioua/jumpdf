@@ -6,216 +6,21 @@
 #include "input.h"
 #include "utils.h"
 
-/* The Count, and a link number, stop growing after this many digits */
-#define MAX_COUNT_DIGITS 4
-/*
- * Longest sequence: f, a link number and Enter. Pending keys are always a
- * proper prefix of some sequence, so one more key always fits.
- */
-#define MAX_SEQUENCE_KEYS (1 + MAX_COUNT_DIGITS + 1)
-#define MAX_SEQUENCES 2
 /* A scroll event this long after the one before starts a new swipe */
 #define SWIPE_GAP_MS 250
 /* A swipe turns its page once it has moved this far in surface pixels */
 #define SWIPE_TURN_PIXELS 20.0
 
-typedef enum {
-    COMMAND_NONE,
-    COMMAND_MOVE_DOWN,
-    COMMAND_MOVE_UP,
-    COMMAND_MOVE_LEFT,
-    COMMAND_MOVE_RIGHT,
-    COMMAND_HALF_PAGE_DOWN,
-    COMMAND_HALF_PAGE_UP,
-    COMMAND_ZOOM_IN,
-    COMMAND_ZOOM_OUT,
-    COMMAND_SEARCH_NEXT,
-    COMMAND_SEARCH_PREVIOUS,
-    COMMAND_RESET_ZOOM,
-    COMMAND_TOGGLE_CENTER_MODE,
-    COMMAND_TOGGLE_SLIDE_MODE,
-    COMMAND_TOGGLE_DARK_MODE,
-    COMMAND_FIT_WIDTH,
-    COMMAND_FIT_HEIGHT,
-    COMMAND_FIRST_PAGE,
-    COMMAND_LAST_PAGE,
-    COMMAND_GOTO_PAGE,
-    COMMAND_FOLLOW_LINK,
-    COMMAND_SWITCH_MARK,
-    COMMAND_PREVIOUS_MARK,
-    COMMAND_CLEAR_MARK,
-    COMMAND_SWAP_MARK,
-    COMMAND_OVERWRITE_MARK,
-    COMMAND_SWITCH_GROUP,
-    COMMAND_PREVIOUS_GROUP,
-    COMMAND_SWAP_GROUP,
-    COMMAND_OVERWRITE_GROUP,
-    COMMAND_OPEN_GROUP_WINDOW,
-    COMMAND_REPEAT,
-    COMMAND_REPEAT_JUMP,
-    COMMAND_SHOW_SEARCH,
-    COMMAND_OPEN_FILE,
-    COMMAND_RELOAD,
-    COMMAND_TOGGLE_OUTLINE,
-    COMMAND_OUTLINE_NEXT,
-    COMMAND_OUTLINE_PREVIOUS,
-    COMMAND_OUTLINE_FOCUS_FILTER,
-    COMMAND_OUTLINE_ACTIVATE,
-    COMMAND_TOGGLE_FULLSCREEN,
-    COMMAND_SHOW_HELP,
-} CommandKind;
-
-/* A Command is data: what to do, its Count, and the Group or Mark it acts on */
-typedef struct {
-    CommandKind kind;
-    /* How many times, or which page or link */
-    unsigned int count;
-    /* The Group or Mark */
-    unsigned int index;
-} Command;
-
-typedef enum {
-    MODE_NORMAL = 1 << 0,
-    MODE_OUTLINE = 1 << 1,
-} Mode;
-
-typedef enum {
-    /* A Count may precede it */
-    BINDING_COUNTED = 1 << 0,
-    /* `.` repeats it */
-    BINDING_REPEATABLE = 1 << 1,
-    /* `,` repeats it */
-    BINDING_JUMP = 1 << 2,
-} BindingFlags;
-
-/*
- * Key sequences are written in help notation: "<1-9>" is the index digit,
- * "<number>" is a Count, a named key's name stands for that key and any other
- * character for itself. A sequence never ends in "<number>".
- */
-typedef struct {
-    /* COMMAND_NONE for a section header, which describes no binding */
-    CommandKind kind;
-    const char *keys[MAX_SEQUENCES];
-    const char *description;
-    int indent;
-    /* The Modes it is active in; 0 for a section header */
-    unsigned int modes;
-    unsigned int flags;
-} Binding;
-
-#define NORMAL MODE_NORMAL
-#define OUTLINE MODE_OUTLINE
-#define COUNTED_REPEATABLE (BINDING_COUNTED | BINDING_REPEATABLE)
-#define REPEATABLE_JUMP (BINDING_REPEATABLE | BINDING_JUMP)
-
-static const Binding bindings[] = {
-    {COMMAND_NONE, {"<number><command>"}, "Repeats <command> <number> times", 0, 0, 0},
-    {COMMAND_MOVE_DOWN, {"j", "Down"}, "Move down", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_MOVE_UP, {"k", "Up"}, "Move up", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_MOVE_LEFT, {"h", "Left"}, "Move left (not in center mode)", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_MOVE_RIGHT, {"l", "Right"}, "Move right (not in center mode)", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_HALF_PAGE_DOWN, {"d", "PgDn"}, "Move down half a page", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_HALF_PAGE_UP, {"u", "PgUp"}, "Move up half a page", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_ZOOM_IN, {"+"}, "Zoom in (not in slide mode)", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_ZOOM_OUT, {"-"}, "Zoom out (not in slide mode)", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_SEARCH_NEXT, {"n"}, "Go to the next page containing the search text", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_SEARCH_PREVIOUS, {"N"}, "Go to the previous page containing the search text", 1, NORMAL, COUNTED_REPEATABLE},
-    {COMMAND_RESET_ZOOM, {"0"}, "Reset zoom (not in slide mode)", 0, NORMAL, 0},
-    {COMMAND_TOGGLE_CENTER_MODE, {"c"}, "Toggle center mode", 0, NORMAL, 0},
-    {COMMAND_TOGGLE_SLIDE_MODE, {"S"}, "Toggle slide mode", 0, NORMAL, 0},
-    {COMMAND_TOGGLE_DARK_MODE, {"b"}, "Toggle dark mode", 0, NORMAL, 0},
-    {COMMAND_FIT_WIDTH, {"s"}, "Fit horizontally to page (not in slide mode)", 0, NORMAL, 0},
-    {COMMAND_FIT_HEIGHT, {"a"}, "Fit vertically to page (not in slide mode)", 0, NORMAL, 0},
-    {COMMAND_FIRST_PAGE, {"gg", "Home"}, "Go to the first page", 0, NORMAL, 0},
-    {COMMAND_LAST_PAGE, {"G", "End"}, "Go to the last page", 0, NORMAL, 0},
-    {COMMAND_GOTO_PAGE, {"<number>G"}, "Go to page <number>", 0, NORMAL, 0},
-    {COMMAND_FOLLOW_LINK, {"f<number>Enter"}, "Show link numbers and follow link <number>", 0, NORMAL, 0},
-    {COMMAND_SWITCH_MARK, {"m<1-9>"}, "Switch to mark <1-9>, setting it to the current Mark if empty", 0, NORMAL, 0},
-    {COMMAND_PREVIOUS_MARK, {"mn"}, "Switch to the previous mark", 0, NORMAL, REPEATABLE_JUMP},
-    {COMMAND_CLEAR_MARK, {"mc<1-9>"}, "Clear mark <1-9>", 0, NORMAL, 0},
-    {COMMAND_SWAP_MARK, {"ms<1-9>"}, "Swap the current mark with mark <1-9> and switch to it", 0, NORMAL, 0},
-    {COMMAND_OVERWRITE_MARK, {"mo<1-9>"}, "Overwrite mark <1-9> with the current Mark and switch to it", 0, NORMAL, 0},
-    {COMMAND_SWITCH_GROUP, {"g<1-9>"}, "Switch to group <1-9>, copying the current Mark if it has none", 0, NORMAL, 0},
-    {COMMAND_PREVIOUS_GROUP, {"gn"}, "Switch to the previous group", 0, NORMAL, REPEATABLE_JUMP},
-    {COMMAND_SWAP_GROUP, {"gs<1-9>"}, "Swap the current group with group <1-9> and switch to it", 0, NORMAL, 0},
-    {COMMAND_OVERWRITE_GROUP, {"go<1-9>"}, "Overwrite group <1-9> with the current group and switch to it", 0, NORMAL, 0},
-    {COMMAND_OPEN_GROUP_WINDOW, {"gw<1-9>"}, "Open group <1-9> in a new window", 0, NORMAL, 0},
-    {COMMAND_REPEAT, {"."}, "Repeat the last command (zoom, scroll, search, mn or gn)", 0, NORMAL, 0},
-    {COMMAND_REPEAT_JUMP, {","}, "Repeat the last jump command (mn or gn)", 0, NORMAL, 0},
-    {COMMAND_SHOW_SEARCH, {"/"}, "Show search dialog (Enter searches, Esc hides it)", 0, NORMAL, 0},
-    {COMMAND_OPEN_FILE, {"o"}, "Open file chooser", 0, NORMAL, 0},
-    {COMMAND_RELOAD, {"R"}, "Reload the document", 0, NORMAL, 0},
-    {COMMAND_TOGGLE_OUTLINE, {"Tab"}, "Toggle table of contents", 0, NORMAL | OUTLINE, 0},
-    {COMMAND_OUTLINE_NEXT, {"j"}, "Move down in table of contents", 1, OUTLINE, 0},
-    {COMMAND_OUTLINE_PREVIOUS, {"k"}, "Move up in table of contents", 1, OUTLINE, 0},
-    {COMMAND_OUTLINE_FOCUS_FILTER, {"/"}, "Focus the outline filter (Esc returns to the outline)", 1, OUTLINE, 0},
-    {COMMAND_OUTLINE_ACTIVATE, {"Enter"}, "Go to the selected entry", 1, OUTLINE, 0},
-    {COMMAND_TOGGLE_FULLSCREEN, {"F11"}, "Toggle fullscreen", 0, NORMAL, 0},
-    {COMMAND_SHOW_HELP, {"?"}, "Show help dialog", 0, NORMAL, 0},
-};
-
-#undef NORMAL
-#undef OUTLINE
-#undef COUNTED_REPEATABLE
-#undef REPEATABLE_JUMP
-
-typedef struct {
-    const char *name;
-    guint keyval;
-} NamedKey;
-
-static const NamedKey named_keys[] = {
-    {"Down", GDK_KEY_Down},
-    {"Up", GDK_KEY_Up},
-    {"Left", GDK_KEY_Left},
-    {"Right", GDK_KEY_Right},
-    {"PgDn", GDK_KEY_Page_Down},
-    {"PgUp", GDK_KEY_Page_Up},
-    {"Home", GDK_KEY_Home},
-    {"End", GDK_KEY_End},
-    {"Tab", GDK_KEY_Tab},
-    {"Enter", GDK_KEY_Return},
-    {"F11", GDK_KEY_F11},
-};
-
-typedef enum {
-    TOKEN_END,
-    TOKEN_KEY,
-    TOKEN_INDEX,
-    TOKEN_NUMBER,
-} TokenKind;
-
-typedef struct {
-    TokenKind kind;
-    guint keyval;
-} Token;
-
-typedef enum {
-    MATCH_NONE,
-    MATCH_PARTIAL,
-    MATCH_COMPLETE,
-} Match;
-
-/* What the pending keys match in the binding table */
-typedef struct {
-    const Binding *complete;
-    Command command;
-    gboolean partial;
-    /* The most digits a partial match's trailing Count has */
-    guint open_digits;
-    /* A link is being chosen: the pending keys start COMMAND_FOLLOW_LINK */
-    gboolean following;
-} Lookup;
-
 struct Input {
+    const Keymap *keymap;
     Mode mode;
-    guint keys[MAX_SEQUENCE_KEYS];
+    guint *keys;
+    guint keys_size;
     guint n_keys;
-    /* Digits in the Count the pending keys end in, if they end in one */
+    /* Digits in the Count or <number> the pending keys end in, if any */
     guint open_digits;
     GString *pending;
-    /* The pending keys start COMMAND_FOLLOW_LINK */
+    /* The pending keys start follow_link's Keybinding */
     gboolean link_numbers_shown;
     Command last;
     Command last_jump;
@@ -230,31 +35,27 @@ struct Input {
 };
 
 static InputRequest dispatch(Input *input, Viewer *viewer, guint keyval);
-static Lookup lookup(const Input *input);
-static Match match_sequence(const char *sequence, gboolean counted,
-    const guint *keys, guint n_keys, Command *command, guint *open_digits);
-static guint match_number(const guint *keys, guint n_keys, guint k,
-    unsigned int *number);
-static Token next_token(const char **cursor);
 /* Records the Command as the last (jump) Command if it is one, then executes it */
-static InputRequest run_binding(Input *input, Viewer *viewer,
-    const Binding *binding, Command command);
+static InputRequest run_command(Input *input, Viewer *viewer,
+    Command command, unsigned int flags);
 static InputRequest execute(Input *input, Viewer *viewer, Command command);
 static int page_turn_direction(CommandKind kind);
 static void clear_pending(Input *input);
 static void update_pending_text(Input *input);
 static gboolean is_digit(guint keyval);
-static gboolean is_modifier(guint keyval);
 static int take_wheel_pages(Input *input);
 static int take_swipe_page(Input *input);
 static void reset_swipe(Input *input);
 static void reset_scroll_totals(Input *input);
 
-Input *input_new(void)
+Input *input_new(const Keymap *keymap)
 {
     Input *input = g_new0(Input, 1);
 
+    input->keymap = keymap;
     input->mode = MODE_NORMAL;
+    input->keys_size = MAX(keymap_max_keys(keymap), 1);
+    input->keys = g_new0(guint, input->keys_size);
     input->pending = g_string_new(NULL);
 
     return input;
@@ -267,6 +68,7 @@ void input_free(Input *input)
     }
 
     g_string_free(input->pending, TRUE);
+    g_free(input->keys);
     g_free(input);
 }
 
@@ -274,8 +76,8 @@ InputRequest input_feed(Input *input, Viewer *viewer, guint keyval)
 {
     InputRequest request = INPUT_REQUEST_NONE;
 
-    if (!is_modifier(keyval) &&
-        !(is_digit(keyval) && input->open_digits >= MAX_COUNT_DIGITS)) {
+    if (!keymap_is_modifier(keyval) &&
+        !(is_digit(keyval) && input->open_digits >= KEYMAP_MAX_DIGITS)) {
         request = dispatch(input, viewer, keyval);
     }
 
@@ -346,59 +148,24 @@ unsigned int input_request_index(const Input *input)
     return input->request_index;
 }
 
-GArray *input_help(void)
-{
-    GArray *rows = g_array_sized_new(FALSE, FALSE, sizeof(InputHelpRow),
-        G_N_ELEMENTS(bindings));
-
-    for (gsize i = 0; i < G_N_ELEMENTS(bindings); i++) {
-        const Binding *binding = &bindings[i];
-        GStrvBuilder *builder = g_strv_builder_new();
-        GStrv keys;
-        InputHelpRow row;
-
-        for (gsize s = 0; s < MAX_SEQUENCES && binding->keys[s] != NULL; s++) {
-            g_strv_builder_add(builder, binding->keys[s]);
-        }
-        keys = g_strv_builder_end(builder);
-        g_strv_builder_unref(builder);
-
-        row.keys = g_strjoinv(", ", keys);
-        row.description = binding->description;
-        row.indent = binding->indent;
-        g_array_append_val(rows, row);
-
-        g_strfreev(keys);
-    }
-
-    return rows;
-}
-
-void input_help_free(GArray *rows)
-{
-    for (guint i = 0; i < rows->len; i++) {
-        g_free(g_array_index(rows, InputHelpRow, i).keys);
-    }
-
-    g_array_free(rows, TRUE);
-}
-
 /* Adds the key to the pending keys and runs the Command they complete, if any */
 static InputRequest dispatch(Input *input, Viewer *viewer, guint keyval)
 {
     InputRequest request = INPUT_REQUEST_NONE;
-    Lookup found;
+    KeymapMatch found;
 
-    g_assert(input->n_keys < MAX_SEQUENCE_KEYS);
+    g_assert(input->n_keys < input->keys_size);
     input->keys[input->n_keys++] = keyval;
-    found = lookup(input);
-    input->link_numbers_shown = found.following;
+    found = keymap_match(input->keymap, input->mode, input->keys,
+        input->n_keys);
+    input->link_numbers_shown = FALSE;
 
-    if (found.complete != NULL) {
+    if (found.command.kind != COMMAND_NONE) {
         clear_pending(input);
-        request = run_binding(input, viewer, found.complete, found.command);
+        request = run_command(input, viewer, found.command, found.flags);
     } else if (found.partial) {
         input->open_digits = found.open_digits;
+        input->link_numbers_shown = found.following;
     } else {
         clear_pending(input);
     }
@@ -408,149 +175,13 @@ static InputRequest dispatch(Input *input, Viewer *viewer, guint keyval)
     return request;
 }
 
-/* The first complete match in table order wins over any partial one */
-static Lookup lookup(const Input *input)
+static InputRequest run_command(Input *input, Viewer *viewer,
+    Command command, unsigned int flags)
 {
-    Lookup found = {0};
-
-    for (gsize i = 0; i < G_N_ELEMENTS(bindings); i++) {
-        const Binding *binding = &bindings[i];
-
-        if ((binding->modes & input->mode) == 0) {
-            continue;
-        }
-
-        for (gsize s = 0; s < MAX_SEQUENCES && binding->keys[s] != NULL; s++) {
-            Command command = {.kind = binding->kind};
-            guint open_digits;
-            Match match = match_sequence(binding->keys[s],
-                binding->flags & BINDING_COUNTED, input->keys, input->n_keys,
-                &command, &open_digits);
-
-            if (match == MATCH_COMPLETE) {
-                found.complete = binding;
-                found.command = command;
-                return found;
-            } else if (match == MATCH_PARTIAL) {
-                found.partial = TRUE;
-                found.open_digits = MAX(found.open_digits, open_digits);
-                found.following |= binding->kind == COMMAND_FOLLOW_LINK;
-            }
-        }
-    }
-
-    return found;
-}
-
-/*
- * A partial match is a proper prefix of the sequence. `counted` lets a Count,
- * which never starts with 0, precede the sequence. Fills in the command's
- * count and index. On a partial match that ends in a Count, *open_digits is
- * its number of digits.
- */
-static Match match_sequence(const char *sequence, gboolean counted,
-    const guint *keys, guint n_keys, Command *command, guint *open_digits)
-{
-    const char *cursor = sequence;
-    guint k = 0;
-
-    command->count = 1;
-    command->index = 0;
-    *open_digits = 0;
-
-    if (counted && keys[0] >= GDK_KEY_1 && keys[0] <= GDK_KEY_9) {
-        k = match_number(keys, n_keys, 0, &command->count);
-        if (k == n_keys) {
-            *open_digits = k;
-            return MATCH_PARTIAL;
-        }
-    }
-
-    for (Token token = next_token(&cursor); token.kind != TOKEN_END;
-         token = next_token(&cursor)) {
-        guint start = k;
-
-        if (k == n_keys) {
-            return MATCH_PARTIAL;
-        }
-
-        switch (token.kind) {
-        case TOKEN_KEY:
-            if (keys[k] != token.keyval) {
-                return MATCH_NONE;
-            }
-            k++;
-            break;
-        case TOKEN_INDEX:
-            if (keys[k] < GDK_KEY_1 || keys[k] > GDK_KEY_9) {
-                return MATCH_NONE;
-            }
-            command->index = keys[k] - GDK_KEY_1;
-            k++;
-            break;
-        case TOKEN_NUMBER:
-            k = match_number(keys, n_keys, k, &command->count);
-            if (k == start) {
-                return MATCH_NONE;
-            } else if (k == n_keys) {
-                *open_digits = k - start;
-                return MATCH_PARTIAL;
-            }
-            break;
-        case TOKEN_END:
-            g_assert_not_reached();
-        }
-    }
-
-    return k == n_keys ? MATCH_COMPLETE : MATCH_NONE;
-}
-
-/* Returns the index after the digits starting at k */
-static guint match_number(const guint *keys, guint n_keys, guint k,
-    unsigned int *number)
-{
-    *number = 0;
-
-    while (k < n_keys && is_digit(keys[k])) {
-        *number = *number * 10 + (keys[k] - GDK_KEY_0);
-        k++;
-    }
-
-    return k;
-}
-
-static Token next_token(const char **cursor)
-{
-    const char *s = *cursor;
-
-    if (*s == '\0') {
-        return (Token){TOKEN_END, 0};
-    } else if (g_str_has_prefix(s, "<1-9>")) {
-        *cursor += strlen("<1-9>");
-        return (Token){TOKEN_INDEX, 0};
-    } else if (g_str_has_prefix(s, "<number>")) {
-        *cursor += strlen("<number>");
-        return (Token){TOKEN_NUMBER, 0};
-    }
-
-    for (gsize i = 0; i < G_N_ELEMENTS(named_keys); i++) {
-        if (g_str_has_prefix(s, named_keys[i].name)) {
-            *cursor += strlen(named_keys[i].name);
-            return (Token){TOKEN_KEY, named_keys[i].keyval};
-        }
-    }
-
-    *cursor += 1;
-    return (Token){TOKEN_KEY, gdk_unicode_to_keyval((guchar)*s)};
-}
-
-static InputRequest run_binding(Input *input, Viewer *viewer,
-    const Binding *binding, Command command)
-{
-    if (binding->flags & BINDING_REPEATABLE) {
+    if (flags & KEYMAP_REPEATABLE) {
         input->last = command;
     }
-    if (binding->flags & BINDING_JUMP) {
+    if (flags & KEYMAP_JUMP) {
         input->last_jump = command;
     }
 
@@ -728,8 +359,7 @@ static void update_pending_text(Input *input)
     g_string_truncate(input->pending, 0);
 
     for (guint i = 0; i < input->n_keys; i++) {
-        g_string_append_unichar(input->pending,
-            gdk_keyval_to_unicode(input->keys[i]));
+        keymap_append_key(input->pending, input->keys[i]);
     }
 }
 
@@ -773,13 +403,4 @@ static void reset_scroll_totals(Input *input)
 {
     input->scroll_total_x = 0;
     input->scroll_total_y = 0;
-}
-
-/* As X11's IsModifierKey */
-static gboolean is_modifier(guint keyval)
-{
-    return (keyval >= GDK_KEY_Shift_L && keyval <= GDK_KEY_Hyper_R) ||
-        (keyval >= GDK_KEY_ISO_Lock && keyval <= GDK_KEY_ISO_Level5_Lock) ||
-        keyval == GDK_KEY_Mode_switch ||
-        keyval == GDK_KEY_Num_Lock;
 }
