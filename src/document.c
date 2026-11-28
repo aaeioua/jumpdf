@@ -1,8 +1,6 @@
-#include <stdlib.h>
-
 #include "document.h"
 #include "utils.h"
-#include "viewer_info.h"
+#include "document_version.h"
 
 typedef struct {
     Document *document;
@@ -227,20 +225,19 @@ static GBytes *read_version(GFile *file, GCancellable *cancellable,
     GError **error)
 {
     GBytes *bytes = g_file_load_bytes(file, cancellable, NULL, error);
-    ViewerInfo *check;
+    DocumentVersion *check;
 
     if (bytes == NULL) {
         return NULL;
     }
 
-    check = viewer_info_new_from_bytes(bytes, error);
+    check = document_version_new(bytes, error);
     if (check == NULL) {
         g_bytes_unref(bytes);
         return NULL;
     }
 
-    viewer_info_destroy(check);
-    free(check);
+    document_version_free(check);
 
     return bytes;
 }

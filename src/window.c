@@ -14,7 +14,6 @@
 #include "input.h"
 #include "renderer.h"
 #include "statusline.h"
-#include "outline.h"
 #include "outline_panel.h"
 
 static void window_redraw_document_windows(Window *win);
@@ -22,7 +21,7 @@ static void window_handle_request(Window *win, InputRequest request);
 static void window_toggle_fullscreen(Window *win);
 static void window_show_search_dialog(Window *win);
 static void window_show_help_dialog(Window *win);
-static void window_on_outline_activated(ViewerTarget target,
+static void window_on_outline_activated(PageTarget target,
     gpointer user_data);
 static void window_update_statusline(Window *win);
 static void window_on_search_changed(gpointer user_data);
@@ -200,24 +199,24 @@ Window *window_new(App *app)
 }
 
 void window_open(Window *win, GFile *file, GroupSelection *selection,
-    ViewerInfo *info)
+    DocumentVersion *version)
 {
     GError *error = NULL;
     Search *search;
     GFileInfo *file_info;
     const ViewportRules rules = window_viewport_rules();
 
-    search = search_new(info, &search_callbacks, win);
+    search = search_new(version, &search_callbacks, win);
 
     win->uri = g_file_get_uri(file);
     win->mark_manager = group_selection_mark_manager(selection);
     win->selection = selection;
-    win->viewer = viewer_new(info, win->selection, search, &rules);
+    win->viewer = viewer_new(version, win->selection, search, &rules);
     win->renderer = renderer_new(win->view, win->viewer);
 
     settle_marks(win->mark_manager, win->viewer->viewport);
 
-    win->outline_panel = outline_panel_new(outline_read(info),
+    win->outline_panel = outline_panel_new(document_version_outline(version),
         window_on_outline_activated, win);
     gtk_box_prepend(GTK_BOX(win->main_container),
         GTK_WIDGET(win->outline_panel));
@@ -242,24 +241,24 @@ void window_fit_width_once_sized(Window *win)
 void window_reload(Window *win, GBytes *bytes)
 {
     GError *error = NULL;
-    ViewerInfo *info = viewer_info_new_from_bytes(bytes, &error);
+    DocumentVersion *version = document_version_new(bytes, &error);
     Viewer *old_viewer = win->viewer;
     Renderer *old_renderer = win->renderer;
     const ViewportRules rules = window_viewport_rules();
     Search *search;
     ViewportSize view;
 
-    if (info == NULL) {
+    if (version == NULL) {
         g_printerr("Error reloading %s: %s\n", win->uri, error->message);
         g_error_free(error);
         return;
     }
 
-    search = search_new(info, &search_callbacks, win);
+    search = search_new(version, &search_callbacks, win);
     search_restore_query(search, search_query(old_viewer->search),
         viewer_current_mark(old_viewer)->current_page);
 
-    win->viewer = viewer_new(info, win->selection, search, &rules);
+    win->viewer = viewer_new(version, win->selection, search, &rules);
     view = viewport_get_view_size(old_viewer->viewport);
     viewport_set_view_size(win->viewer->viewport, view.width, view.height);
     settle_marks(win->mark_manager, win->viewer->viewport);
@@ -269,7 +268,8 @@ void window_reload(Window *win, GBytes *bytes)
     renderer_destroy(old_renderer);
     viewer_destroy(old_viewer);
 
-    outline_panel_set_entries(win->outline_panel, outline_read(info));
+    outline_panel_set_entries(win->outline_panel,
+        document_version_outline(version));
     window_redraw(win);
 }
 
@@ -395,7 +395,7 @@ static void window_redraw_document_windows(Window *win)
     app_redraw_windows(win->app, win->mark_manager);
 }
 
-static void window_on_outline_activated(ViewerTarget target,
+static void window_on_outline_activated(PageTarget target,
     gpointer user_data)
 {
     Window *win = user_data;
@@ -478,7 +478,7 @@ static void window_update_statusline(Window *win)
         mark->current_page);
     StatuslineState state = {
         .page = mark->current_page,
-        .n_pages = win->viewer->info->n_pages,
+        .n_pages = document_version_n_pages(win->viewer->version),
         .scale = viewport_scale(win->viewer->viewport, mark),
         .center_mode = mark->center_mode,
         .slide_mode = mark->slide_mode,

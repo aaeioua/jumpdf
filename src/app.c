@@ -14,7 +14,7 @@ static void track_window_state(App *app, GtkWindow *win);
 static void on_window_state_changed(GObject *win, GParamSpec *pspec,
     gpointer user_data);
 static void save_window_state(App *app);
-static ViewerInfo *open_viewer_info(App *app, GFile *file);
+static DocumentVersion *open_version(App *app, GFile *file);
 static gboolean app_has_window_on(App *app, const char *uri);
 static void on_document_reloaded(Document *document, gpointer user_data);
 static void save_all_documents(App *app);
@@ -130,15 +130,15 @@ static void app_open(GApplication *app, GFile **files, int n_files,
 {
     UNUSED(hint);
 
-    ViewerInfo *info;
+    DocumentVersion *version;
     ViewerMarkManager *mark_manager;
     gboolean new_marks;
     Window *win;
     GPtrArray *new_windows = g_ptr_array_sized_new(n_files);
 
     for (int i = 0; i < n_files; i++) {
-        info = open_viewer_info(JUMPDF_APP(app), files[i]);
-        if (info == NULL) {
+        version = open_version(JUMPDF_APP(app), files[i]);
+        if (version == NULL) {
             continue;
         }
 
@@ -149,7 +149,7 @@ static void app_open(GApplication *app, GFile **files, int n_files,
         track_window_state(JUMPDF_APP(app), GTK_WINDOW(win));
 
         window_open(win, files[i], viewer_mark_manager_attach(mark_manager),
-            info);
+            version);
         if (new_marks) {
             window_fit_width_once_sized(win);
         }
@@ -251,11 +251,11 @@ void app_open_file_chooser(App *app)
 void app_open_group_window(App *app, Window *opener, unsigned int group_i)
 {
     GFile *file = g_file_new_for_uri(window_get_uri(opener));
-    ViewerInfo *info = open_viewer_info(app, file);
+    DocumentVersion *version = open_version(app, file);
     GroupSelection *selection;
     Window *win;
 
-    if (info == NULL) {
+    if (version == NULL) {
         g_object_unref(file);
         return;
     }
@@ -265,7 +265,7 @@ void app_open_group_window(App *app, Window *opener, unsigned int group_i)
 
     win = window_new(app);
     track_window_state(app, GTK_WINDOW(win));
-    window_open(win, file, selection, info);
+    window_open(win, file, selection, version);
     gtk_window_present(GTK_WINDOW(win));
     g_ptr_array_add(app->windows, win);
 
@@ -326,13 +326,13 @@ static void save_window_state(App *app)
     app->window_state_changed = FALSE;
 }
 
-static ViewerInfo *open_viewer_info(App *app, GFile *file)
+static DocumentVersion *open_version(App *app, GFile *file)
 {
     GError *error = NULL;
     char *uri = g_file_get_uri(file);
     Document *document = g_hash_table_lookup(app->uri_document_map, uri);
     const gboolean newly_opened = document == NULL;
-    ViewerInfo *info;
+    DocumentVersion *version;
 
     if (newly_opened) {
         document = document_open(file, g_config->auto_reload,
@@ -347,8 +347,8 @@ static ViewerInfo *open_viewer_info(App *app, GFile *file)
             (gpointer)document_uri(document), document);
     }
 
-    info = viewer_info_new_from_bytes(document_bytes(document), &error);
-    if (info == NULL) {
+    version = document_version_new(document_bytes(document), &error);
+    if (version == NULL) {
         g_printerr("Error opening document: %s\n", error->message);
         g_error_free(error);
         if (newly_opened) {
@@ -358,7 +358,7 @@ static ViewerInfo *open_viewer_info(App *app, GFile *file)
 
     g_free(uri);
 
-    return info;
+    return version;
 }
 
 static gboolean app_has_window_on(App *app, const char *uri)

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "viewer_info.h"
+#include "document_version.h"
 #include "viewer_cursor.h"
 #include "viewer_mark_manager.h"
 #include "search.h"
@@ -9,7 +9,7 @@
 struct PageLinks;
 
 typedef struct Viewer {
-    ViewerInfo *info;
+    DocumentVersion *version;
     GroupSelection *selection;
     Search *search;
     Viewport *viewport;
@@ -21,8 +21,8 @@ typedef struct {
     unsigned int number;
 } ViewerLinkNumber;
 
-Viewer *viewer_new(ViewerInfo *info, GroupSelection *selection, Search *search,
-    const ViewportRules *rules);
+Viewer *viewer_new(DocumentVersion *version, GroupSelection *selection,
+    Search *search, const ViewportRules *rules);
 void viewer_destroy(Viewer *viewer);
 
 ViewerCursor *viewer_current_mark(const Viewer *viewer);
@@ -32,7 +32,7 @@ gboolean viewer_goto_found_page(Viewer *viewer, int from, int to);
  * Fits and places the current Mark on `target`; does nothing if target.page
  * is -1
  */
-void viewer_goto_target(Viewer *viewer, ViewerTarget target);
+void viewer_goto_target(Viewer *viewer, PageTarget target);
 
 /*
  * The Link numbers for the current Mark: each link on the pages at

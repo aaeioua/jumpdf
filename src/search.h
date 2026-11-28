@@ -2,26 +2,18 @@
 
 #include <glib.h>
 
-#include "viewer_info.h"
+#include "document_version.h"
 
 /*
  * A window's Search: its query and the pages that contain it.
  *
- * One worker thread scans pages for the current query, each under the
- * document lock (viewer_info_lock) on a short-lived PopplerPage, and keeps
- * only the match rectangles. Call every function from the main thread.
- * Callbacks run on the main context, never from inside a Search function,
- * and never after search_free returns. They must not call search_free.
+ * One worker thread scans pages for the current query through the Document
+ * version, and keeps only the match rectangles. Call every function from the
+ * main thread. Callbacks run on the main context, never from inside a Search
+ * function, and never after search_free returns. They must not call
+ * search_free.
  */
 typedef struct Search Search;
-
-/* y1 is the bottom edge and y2 the top. */
-typedef struct {
-    double x1;
-    double y1;
-    double x2;
-    double y2;
-} SearchRect;
 
 typedef struct {
     /*
@@ -43,9 +35,11 @@ typedef struct {
 } SearchCallbacks;
 
 /* `callbacks` is copied. It may be NULL, and so may any member. */
-Search *search_new(ViewerInfo *info, const SearchCallbacks *callbacks,
+Search *search_new(DocumentVersion *version, const SearchCallbacks *callbacks,
     gpointer user_data);
-/* Waits for the page being scanned, if any. Call before `info` is destroyed. */
+/*
+ * Waits for the page being scanned, if any. Call before `version` is freed.
+ */
 void search_free(Search *search);
 
 /*
@@ -112,4 +106,4 @@ SearchTally search_tally(const Search *search, int page);
  * FALSE and scans `page` next. Never waits for Poppler.
  */
 gboolean search_page_matches(Search *search, int page,
-    const SearchRect **rects, guint *n_rects);
+    const PageRect **rects, guint *n_rects);

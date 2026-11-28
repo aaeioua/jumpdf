@@ -2,7 +2,7 @@
 #include <string.h>
 
 #include "outline_panel.h"
-#include "outline.h"
+#include "document_version.h"
 #include "utils.h"
 
 #define OUTLINE_PANEL_INDENT 12

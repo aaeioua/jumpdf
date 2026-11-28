@@ -270,11 +270,8 @@ void viewport_goto_dest(const Viewport *viewport, ViewerCursor *mark,
     mark->y_offset = 0;
     viewport_fit_height(viewport, mark);
 
-    const double height = viewport->page_sizes[mark->current_page].height;
-
-    /* Sanity check for PDFs with invalid top values */
-    if (has_top && top < height) {
-        place_below_centre(viewport, mark, mark->current_page, height - top);
+    if (has_top && top > 0) {
+        place_below_centre(viewport, mark, mark->current_page, top);
     }
 }
 

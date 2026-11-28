@@ -256,7 +256,8 @@ static InputRequest execute(Input *input, Viewer *viewer, Command command)
         viewport_goto_page(viewport, mark, 0);
         break;
     case COMMAND_LAST_PAGE:
-        viewport_goto_page(viewport, mark, viewer->info->n_pages - 1);
+        viewport_goto_page(viewport, mark,
+            document_version_n_pages(viewer->version) - 1);
         break;
     case COMMAND_GOTO_PAGE:
         viewport_goto_page(viewport, mark, (int)command.count - 1);

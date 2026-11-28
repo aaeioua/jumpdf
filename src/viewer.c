@@ -1,3 +1,4 @@
+#include <gio/gio.h>
 #include <stdlib.h>
 
 #include "viewer.h"
@@ -10,14 +11,14 @@ typedef struct {
 } NumberedLink;
 
 static GArray *number_links(Viewer *viewer);
-static void execute_action(Viewer *viewer, const PopplerAction *action);
-static Viewport *viewport_new_for_document(ViewerInfo *info,
+static void execute_action(Viewer *viewer, const PageLink *link);
+static Viewport *viewport_new_for_document(const DocumentVersion *version,
     const ViewportRules *rules);
 
-Viewer *viewer_new(ViewerInfo *info, GroupSelection *selection, Search *search,
-    const ViewportRules *rules)
+Viewer *viewer_new(DocumentVersion *version, GroupSelection *selection,
+    Search *search, const ViewportRules *rules)
 {
-    Viewport *viewport = viewport_new_for_document(info, rules);
+    Viewport *viewport = viewport_new_for_document(version, rules);
     if (viewport == NULL) {
         return NULL;
     }
@@ -28,11 +29,11 @@ Viewer *viewer_new(ViewerInfo *info, GroupSelection *selection, Search *search,
         return NULL;
     }
 
-    viewer->info = info;
+    viewer->version = version;
     viewer->selection = selection;
     viewer->search = search;
     viewer->viewport = viewport;
-    viewer->page_links = page_links_new(info);
+    viewer->page_links = page_links_new(version);
 
     return viewer;
 }
@@ -49,8 +50,7 @@ void viewer_destroy(Viewer *viewer)
 
     page_links_free(viewer->page_links);
 
-    viewer_info_destroy(viewer->info);
-    free(viewer->info);
+    document_version_free(viewer->version);
 
     free(viewer);
 }
@@ -72,7 +72,7 @@ gboolean viewer_goto_found_page(Viewer *viewer, int from, int to)
     return TRUE;
 }
 
-void viewer_goto_target(Viewer *viewer, ViewerTarget target)
+void viewer_goto_target(Viewer *viewer, PageTarget target)
 {
     if (target.page < 0) {
         return;
@@ -100,15 +100,15 @@ GArray *viewer_link_numbers(Viewer *viewer)
 void viewer_follow_link(Viewer *viewer, unsigned int number)
 {
     GArray *numbered = number_links(viewer);
-    PopplerAction *action = NULL;
+    const PageLink *link = NULL;
 
     if (number >= 1 && number <= numbered->len) {
-        action = g_array_index(numbered, NumberedLink, number - 1).link->action;
+        link = g_array_index(numbered, NumberedLink, number - 1).link;
     }
     g_array_unref(numbered);
 
-    if (action != NULL) {
-        execute_action(viewer, action);
+    if (link != NULL) {
+        execute_action(viewer, link);
     }
 }
 
@@ -132,17 +132,15 @@ static GArray *number_links(Viewer *viewer)
     for (int page = layout.from; page <= layout.to; page++) {
         const ViewportRect rect = viewport_layout_page_rect(viewer->viewport,
             &layout, page);
-        const double height = viewport_get_page_size(viewer->viewport,
-            page).height;
         guint n_links;
         const PageLink *links = page_links_get(viewer->page_links, page,
             &n_links);
 
         for (guint i = 0; i < n_links; i++) {
-            const PopplerRectangle *area = &links[i].area;
+            const PageRect *area = &links[i].area;
             const ViewportRect in_view = {
                 .x = rect.x + area->x1 * scale,
-                .y = rect.y + (height - area->y2) * scale,
+                .y = rect.y + area->y1 * scale,
                 .width = (area->x2 - area->x1) * scale,
                 .height = (area->y2 - area->y1) * scale,
             };
@@ -161,40 +159,38 @@ static GArray *number_links(Viewer *viewer)
     return numbered;
 }
 
-static void execute_action(Viewer *viewer, const PopplerAction *action)
+static void execute_action(Viewer *viewer, const PageLink *link)
 {
     GError *error = NULL;
 
-    switch (action->type) {
-    case POPPLER_ACTION_URI:
-        g_app_info_launch_default_for_uri(action->uri.uri, NULL, &error);
+    switch (link->kind) {
+    case PAGE_LINK_URI:
+        g_app_info_launch_default_for_uri(link->uri, NULL, &error);
         if (error != NULL) {
             g_printerr("Poppler: Error launching URI: %s\n", error->message);
             g_error_free(error);
         }
         break;
-    case POPPLER_ACTION_GOTO_DEST:
-        if (action->goto_dest.dest != NULL) {
-            viewer_goto_target(viewer, viewer_info_resolve_dest(viewer->info,
-                action->goto_dest.dest));
-        }
+    case PAGE_LINK_GOTO:
+        viewer_goto_target(viewer, link->target);
         break;
-    default:
+    case PAGE_LINK_OTHER:
         g_printerr("Poppler: Unsupported link type\n");
         break;
     }
 }
 
-static Viewport *viewport_new_for_document(ViewerInfo *info,
+static Viewport *viewport_new_for_document(const DocumentVersion *version,
     const ViewportRules *rules)
 {
-    ViewportSize *sizes = g_new(ViewportSize, info->n_pages);
-    for (int i = 0; i < info->n_pages; i++) {
-        poppler_page_get_size(viewer_info_get_poppler_page(info, i),
-            &sizes[i].width, &sizes[i].height);
+    const int n_pages = document_version_n_pages(version);
+    ViewportSize *sizes = g_new(ViewportSize, n_pages);
+    for (int i = 0; i < n_pages; i++) {
+        document_version_page_size(version, i, &sizes[i].width,
+            &sizes[i].height);
     }
 
-    Viewport *viewport = viewport_new(sizes, info->n_pages, rules);
+    Viewport *viewport = viewport_new(sizes, n_pages, rules);
     g_free(sizes);
 
     return viewport;

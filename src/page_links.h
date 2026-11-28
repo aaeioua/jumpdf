@@ -1,20 +1,13 @@
 #pragma once
 
 #include <glib.h>
-#include <poppler.h>
 
-#include "viewer_info.h"
+#include "document_version.h"
 
-/* The links on a page */
-typedef struct {
-    PopplerRectangle area;
-    PopplerAction *action;
-} PageLink;
-
+/* The links on each page */
 typedef struct PageLinks PageLinks;
 
-/* `info` must outlive it */
-PageLinks *page_links_new(ViewerInfo *info);
+PageLinks *page_links_new(DocumentVersion *version);
 void page_links_free(PageLinks *links);
 
 /*

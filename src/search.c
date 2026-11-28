@@ -7,7 +7,7 @@ typedef struct {
     gboolean scanned;
     /* search_page_matches returned FALSE for it, so `changed` is owed */
     gboolean reported_unknown;
-    SearchRect *rects;
+    PageRect *rects;
     guint n_rects;
     /* Fewer than n_rects when a match spans a line break */
     guint n_matches;
@@ -17,7 +17,7 @@ typedef struct {
 typedef struct {
     guint64 generation;
     int page;
-    SearchRect *rects;
+    PageRect *rects;
     guint n_rects;
     guint n_matches;
 } SearchResult;
@@ -32,7 +32,7 @@ typedef struct {
 } SearchSeek;
 
 struct Search {
-    ViewerInfo *info;
+    DocumentVersion *version;
     int n_pages;
     SearchCallbacks callbacks;
     gpointer user_data;
@@ -74,8 +74,8 @@ static void search_start_query(Search *search, const char *query,
     int from_page, gboolean seek);
 static gpointer search_worker(gpointer data);
 static int search_next_page_locked(Search *search);
-static PopplerFindFlags search_find_flags(const char *query);
-static SearchResult *search_scan(ViewerInfo *info, const char *query,
+static bool search_case_sensitive(const char *query);
+static SearchResult *search_scan(DocumentVersion *version, const char *query,
     guint64 generation, int page);
 static gboolean search_deliver(gpointer data);
 static gboolean search_seek_resolve(const Search *search, int *to);
@@ -97,13 +97,13 @@ static GSourceFuncs search_source_funcs = {
     .dispatch = search_source_dispatch,
 };
 
-Search *search_new(ViewerInfo *info, const SearchCallbacks *callbacks,
+Search *search_new(DocumentVersion *version, const SearchCallbacks *callbacks,
     gpointer user_data)
 {
     Search *search = g_new0(Search, 1);
 
-    search->info = info;
-    search->n_pages = info->n_pages;
+    search->version = version;
+    search->n_pages = document_version_n_pages(version);
     if (callbacks != NULL) {
         search->callbacks = *callbacks;
     }
@@ -269,7 +269,7 @@ SearchTally search_tally(const Search *search, int page)
 }
 
 gboolean search_page_matches(Search *search, int page,
-    const SearchRect **rects, guint *n_rects)
+    const PageRect **rects, guint *n_rects)
 {
     *rects = NULL;
     *n_rects = 0;
@@ -318,7 +318,7 @@ static gpointer search_worker(gpointer data)
         char *query = g_strdup(search->work_query);
         g_mutex_unlock(&search->mutex);
 
-        SearchResult *result = search_scan(search->info, query, generation,
+        SearchResult *result = search_scan(search->version, query, generation,
             page);
         g_free(query);
 
@@ -375,62 +375,31 @@ static int search_next_page_locked(Search *search)
     return -1;
 }
 
-/*
- * Across line breaks, and smart-case: ignores case unless `query` has an
- * uppercase letter
- */
-static PopplerFindFlags search_find_flags(const char *query)
+static bool search_case_sensitive(const char *query)
 {
     for (const char *p = query; p != NULL && *p != '\0';
          p = g_utf8_next_char(p)) {
         gunichar c = g_utf8_get_char(p);
 
         if (g_unichar_isupper(c) || g_unichar_istitle(c)) {
-            return POPPLER_FIND_MULTILINE | POPPLER_FIND_CASE_SENSITIVE;
+            return true;
         }
     }
 
-    return POPPLER_FIND_MULTILINE;
+    return false;
 }
 
-/* Scans on a short-lived page so Poppler's text cache is freed with it */
-static SearchResult *search_scan(ViewerInfo *info, const char *query,
+static SearchResult *search_scan(DocumentVersion *version, const char *query,
     guint64 generation, int page)
 {
     SearchResult *result = g_new0(SearchResult, 1);
-    const PopplerFindFlags flags = search_find_flags(query);
-    GList *matches = NULL;
+    GArray *rects = document_version_find(version, page, query,
+        search_case_sensitive(query), &result->n_matches);
 
     result->generation = generation;
     result->page = page;
-
-    viewer_info_lock(info);
-    PopplerPage *poppler_page = poppler_document_get_page(info->doc, page);
-    if (poppler_page != NULL) {
-        matches = poppler_page_find_text_with_options(poppler_page, query,
-            flags);
-        g_object_unref(poppler_page);
-    }
-    viewer_info_unlock(info);
-
-    result->n_rects = g_list_length(matches);
-    if (result->n_rects > 0) {
-        result->rects = g_new(SearchRect, result->n_rects);
-    }
-    guint i = 0;
-    for (GList *l = matches; l != NULL; l = l->next, i++) {
-        const PopplerRectangle *match = l->data;
-        if (!poppler_rectangle_find_get_match_continued(match)) {
-            result->n_matches++;
-        }
-        result->rects[i] = (SearchRect){
-            .x1 = match->x1,
-            .y1 = match->y1,
-            .x2 = match->x2,
-            .y2 = match->y2,
-        };
-    }
-    g_list_free_full(matches, (GDestroyNotify)poppler_rectangle_free);
+    result->n_rects = rects->len;
+    result->rects = (PageRect *)g_array_free(rects, result->n_rects == 0);
 
     return result;
 }

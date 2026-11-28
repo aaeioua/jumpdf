@@ -3,7 +3,7 @@
 #include <gtk/gtk.h>
 #include <stdbool.h>
 
-#include "viewer_info.h"
+#include "document_version.h"
 
 /*
  * A window's view of the Outline: a filter above one row per entry, with a
@@ -13,7 +13,7 @@
 #define OUTLINE_PANEL_TYPE (outline_panel_get_type())
 G_DECLARE_FINAL_TYPE(OutlinePanel, outline_panel, JUMPDF, OUTLINE_PANEL, GtkWidget)
 
-typedef void (*OutlinePanelActivated)(ViewerTarget target, gpointer user_data);
+typedef void (*OutlinePanelActivated)(PageTarget target, gpointer user_data);
 
 /* Takes ownership of `entries` (an array of OutlineEntry). Starts closed. */
 OutlinePanel *outline_panel_new(GArray *entries,
