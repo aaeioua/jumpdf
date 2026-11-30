@@ -1,49 +1,86 @@
 #pragma once
 
+#include <cairo.h>
+#include <glib.h>
+
 #include "document_version.h"
-#include "viewer_cursor.h"
+#include "keymap.h"
+#include "statusline_layout.h"
 #include "viewer_mark_manager.h"
-#include "search.h"
-#include "viewport.h"
 
-struct PageLinks;
+typedef struct Viewer Viewer;
 
-typedef struct Viewer {
-    DocumentVersion *version;
-    GroupSelection *selection;
-    Search *search;
-    Viewport *viewport;
-    struct PageLinks *page_links;
-} Viewer;
+/* What a change needs redrawn */
+typedef enum {
+    VIEWER_STATUS = 1 << 0,
+    VIEWER_FRAME = 1 << 1,
+    VIEWER_MARKS = 1 << 2,
+} ViewerChanges;
+
+/* What the window must do itself after a key */
+typedef enum {
+    VIEWER_REQUEST_NONE,
+    VIEWER_REQUEST_OPEN_OUTLINE,
+    VIEWER_REQUEST_CLOSE_OUTLINE,
+    VIEWER_REQUEST_OUTLINE_NEXT,
+    VIEWER_REQUEST_OUTLINE_PREVIOUS,
+    VIEWER_REQUEST_OUTLINE_ACTIVATE,
+    VIEWER_REQUEST_OUTLINE_FOCUS_FILTER,
+    VIEWER_REQUEST_SHOW_SEARCH,
+    VIEWER_REQUEST_SHOW_HELP,
+    VIEWER_REQUEST_OPEN_FILE,
+    VIEWER_REQUEST_RELOAD,
+    VIEWER_REQUEST_TOGGLE_FULLSCREEN,
+    VIEWER_REQUEST_OPEN_GROUP_WINDOW,
+} ViewerRequest;
 
 typedef struct {
-    ViewportRect area;
-    unsigned int number;
-} ViewerLinkNumber;
+    ViewerChanges changes;
+    ViewerRequest request;
+    /* For VIEWER_REQUEST_OPEN_GROUP_WINDOW; 0 otherwise */
+    unsigned int group;
+} ViewerKeyResult;
+
+typedef struct {
+    double dx, dy;
+    gboolean zoom;
+    /* dx and dy in surface pixel units */
+    gboolean pixels;
+    /* The event's time in milliseconds */
+    guint32 time;
+} ViewerScroll;
+
+/* A change the Viewer noticed by itself */
+typedef void (*ViewerChanged)(ViewerChanges changes, gpointer user_data);
+
+typedef struct {
+    int steps;
+    double min_scale;
+    double scale_step;
+    const Keymap *keymap;
+    /* Fit the current Mark to the width the first time the view has a width */
+    gboolean fit_width_once_sized;
+    ViewerChanged changed;
+    gpointer user_data;
+} ViewerSetup;
 
 Viewer *viewer_new(DocumentVersion *version, GroupSelection *selection,
-    Search *search, const ViewportRules *rules);
-void viewer_destroy(Viewer *viewer);
+    const ViewerSetup *setup);
+void viewer_free(Viewer *viewer);
 
-ViewerCursor *viewer_current_mark(const Viewer *viewer);
+/* A Reload: takes `version` and frees the old one */
+ViewerChanges viewer_show_version(Viewer *viewer, DocumentVersion *version);
 
-gboolean viewer_goto_found_page(Viewer *viewer, int from, int to);
-/*
- * Fits and places the current Mark on `target`; does nothing if target.page
- * is -1
- */
-void viewer_goto_target(Viewer *viewer, PageTarget target);
+ViewerKeyResult viewer_key(Viewer *viewer, guint keyval);
+ViewerChanges viewer_scroll(Viewer *viewer, const ViewerScroll *scroll);
+void viewer_scroll_begin(Viewer *viewer);
+void viewer_scroll_end(Viewer *viewer);
+ViewerChanges viewer_resize(Viewer *viewer, int width, int height);
+ViewerChanges viewer_search(Viewer *viewer, const char *query);
+ViewerChanges viewer_goto(Viewer *viewer, PageTarget target);
 
-/*
- * The Link numbers for the current Mark: each link on the pages at
- * least partly in the view, numbered from 1, top to bottom then left
- * to right on a page. Element i has number i + 1.
- * Reads a page's links under the document lock the first time they are
- * needed. Never NULL. Free with g_array_unref.
- */
-GArray *viewer_link_numbers(Viewer *viewer);
-/*
- * Follows the link that viewer_link_numbers would number `number`:
- * moves the current Mark or opens a URI. Any other number does nothing.
- */
-void viewer_follow_link(Viewer *viewer, unsigned int number);
+/* Returns TRUE when rendering has settled */
+gboolean viewer_draw(Viewer *viewer, cairo_t *cr);
+StatuslineState viewer_status(const Viewer *viewer);
+const char *viewer_query(const Viewer *viewer);
+const GroupSelection *viewer_selection(const Viewer *viewer);

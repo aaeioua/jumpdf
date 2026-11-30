@@ -149,10 +149,7 @@ static void app_open(GApplication *app, GFile **files, int n_files,
         track_window_state(JUMPDF_APP(app), GTK_WINDOW(win));
 
         window_open(win, files[i], viewer_mark_manager_attach(mark_manager),
-            version);
-        if (new_marks) {
-            window_fit_width_once_sized(win);
-        }
+            version, new_marks);
         gtk_window_present(GTK_WINDOW(win));
     }
 
@@ -265,7 +262,7 @@ void app_open_group_window(App *app, Window *opener, unsigned int group_i)
 
     win = window_new(app);
     track_window_state(app, GTK_WINDOW(win));
-    window_open(win, file, selection, version);
+    window_open(win, file, selection, version, FALSE);
     gtk_window_present(GTK_WINDOW(win));
     g_ptr_array_add(app->windows, win);
 

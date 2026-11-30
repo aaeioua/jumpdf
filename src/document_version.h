@@ -67,3 +67,10 @@ GArray *document_version_links(DocumentVersion *version, int page);
 
 /* Of OutlineEntry */
 GArray *document_version_outline(DocumentVersion *version);
+
+void document_version_hold(DocumentVersion *version);
+void document_version_release(DocumentVersion *version);
+
+struct _PopplerDest;
+PageTarget document_version_resolve_dest(DocumentVersion *version,
+    const struct _PopplerDest *dest);

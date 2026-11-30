@@ -10,32 +10,19 @@
 #include "app.h"
 #include "config.h"
 #include "viewer.h"
-#include "viewer_mark_manager.h"
-#include "input.h"
-#include "renderer.h"
 #include "statusline.h"
 #include "outline_panel.h"
 
-static void window_redraw_document_windows(Window *win);
-static void window_handle_request(Window *win, InputRequest request);
+static void window_apply(Window *win, ViewerChanges changes);
+static void window_on_viewer_changed(ViewerChanges changes,
+    gpointer user_data);
+static void window_handle_request(Window *win, ViewerRequest request,
+    unsigned int group);
 static void window_toggle_fullscreen(Window *win);
 static void window_show_search_dialog(Window *win);
 static void window_show_help_dialog(Window *win);
 static void window_on_outline_activated(PageTarget target,
     gpointer user_data);
-static void window_update_statusline(Window *win);
-static void window_on_search_changed(gpointer user_data);
-static void window_on_search_found(int from, int to, gpointer user_data);
-static void window_on_search_tallied(gpointer user_data);
-static ViewportRules window_viewport_rules(void);
-static void settle_marks(ViewerMarkManager *mark_manager,
-    const Viewport *viewport);
-
-static const SearchCallbacks search_callbacks = {
-    .changed = window_on_search_changed,
-    .found = window_on_search_found,
-    .tallied = window_on_search_tallied,
-};
 
 static gboolean on_key_pressed(GtkWidget *user_data, guint keyval,
                                guint keycode, GdkModifierType state,
@@ -81,12 +68,7 @@ struct _Window {
     */
     App *app;
     char *uri;
-    ViewerMarkManager *mark_manager;
-    GroupSelection *selection;
     Viewer *viewer;
-    Renderer *renderer;
-    Input *input;
-    bool fit_width_once_sized;
 };
 
 G_DEFINE_TYPE(Window, window, GTK_TYPE_APPLICATION_WINDOW)
@@ -94,13 +76,8 @@ G_DEFINE_TYPE(Window, window, GTK_TYPE_APPLICATION_WINDOW)
 static void window_init(Window *win)
 {
     win->uri = NULL;
-    win->mark_manager = NULL;
-    win->selection = NULL;
     win->viewer = NULL;
-    win->renderer = NULL;
-    win->input = input_new(g_config->keymap);
     win->outline_panel = NULL;
-    win->fit_width_once_sized = false;
 
     win->event_controller = gtk_event_controller_key_new();
     g_signal_connect_object(win->event_controller, "key-pressed",
@@ -162,17 +139,8 @@ static void window_finalize(GObject *object)
 {
     Window *win = (Window *)object;
 
-    renderer_destroy(win->renderer);
-    win->renderer = NULL;
-
-    g_clear_pointer(&win->input, input_free);
-
-    viewer_destroy(win->viewer);
+    viewer_free(win->viewer);
     win->viewer = NULL;
-
-    viewer_mark_manager_detach(win->selection);
-    win->selection = NULL;
-    win->mark_manager = NULL;
 
     if (win->uri != NULL) {
         app_save_document(win->app, win->uri);
@@ -199,29 +167,30 @@ Window *window_new(App *app)
 }
 
 void window_open(Window *win, GFile *file, GroupSelection *selection,
-    DocumentVersion *version)
+    DocumentVersion *version, gboolean fit_width_once_sized)
 {
     GError *error = NULL;
-    Search *search;
     GFileInfo *file_info;
-    const ViewportRules rules = window_viewport_rules();
-
-    search = search_new(version, &search_callbacks, win);
+    GArray *outline = document_version_outline(version);
+    const ViewerSetup setup = {
+        .steps = g_config->steps,
+        .min_scale = g_config->min_scale,
+        .scale_step = g_config->scale_step,
+        .keymap = g_config->keymap,
+        .fit_width_once_sized = fit_width_once_sized,
+        .changed = window_on_viewer_changed,
+        .user_data = win,
+    };
 
     win->uri = g_file_get_uri(file);
-    win->mark_manager = group_selection_mark_manager(selection);
-    win->selection = selection;
-    win->viewer = viewer_new(version, win->selection, search, &rules);
-    win->renderer = renderer_new(win->view, win->viewer);
+    win->viewer = viewer_new(version, selection, &setup);
 
-    settle_marks(win->mark_manager, win->viewer->viewport);
-
-    win->outline_panel = outline_panel_new(document_version_outline(version),
+    win->outline_panel = outline_panel_new(outline,
         window_on_outline_activated, win);
     gtk_box_prepend(GTK_BOX(win->main_container),
         GTK_WIDGET(win->outline_panel));
 
-    window_update_statusline(win);
+    window_apply(win, VIEWER_STATUS);
 
     file_info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME, G_FILE_QUERY_INFO_NONE, NULL, &error);
     if (file_info == NULL) {
@@ -233,20 +202,11 @@ void window_open(Window *win, GFile *file, GroupSelection *selection,
     }
 }
 
-void window_fit_width_once_sized(Window *win)
-{
-    win->fit_width_once_sized = true;
-}
-
+/* The old version stays when the bytes don't parse */
 void window_reload(Window *win, GBytes *bytes)
 {
     GError *error = NULL;
     DocumentVersion *version = document_version_new(bytes, &error);
-    Viewer *old_viewer = win->viewer;
-    Renderer *old_renderer = win->renderer;
-    const ViewportRules rules = window_viewport_rules();
-    Search *search;
-    ViewportSize view;
 
     if (version == NULL) {
         g_printerr("Error reloading %s: %s\n", win->uri, error->message);
@@ -254,29 +214,37 @@ void window_reload(Window *win, GBytes *bytes)
         return;
     }
 
-    search = search_new(version, &search_callbacks, win);
-    search_restore_query(search, search_query(old_viewer->search),
-        viewer_current_mark(old_viewer)->current_page);
-
-    win->viewer = viewer_new(version, win->selection, search, &rules);
-    view = viewport_get_view_size(old_viewer->viewport);
-    viewport_set_view_size(win->viewer->viewport, view.width, view.height);
-    settle_marks(win->mark_manager, win->viewer->viewport);
-
-    win->renderer = renderer_new(win->view, win->viewer);
-    renderer_take_surfaces(win->renderer, old_renderer);
-    renderer_destroy(old_renderer);
-    viewer_destroy(old_viewer);
-
     outline_panel_set_entries(win->outline_panel,
         document_version_outline(version));
-    window_redraw(win);
+    window_apply(win, viewer_show_version(win->viewer, version));
 }
 
 void window_redraw(Window *win)
 {
-    gtk_widget_queue_draw(win->view);
-    window_update_statusline(win);
+    window_apply(win, VIEWER_FRAME | VIEWER_STATUS);
+}
+
+static void window_apply(Window *win, ViewerChanges changes)
+{
+    if (changes & VIEWER_MARKS) {
+        app_redraw_windows(win->app, window_get_mark_manager(win));
+        return;
+    }
+
+    if (changes & VIEWER_FRAME) {
+        gtk_widget_queue_draw(win->view);
+    }
+
+    if (changes & VIEWER_STATUS) {
+        const StatuslineState state = viewer_status(win->viewer);
+        statusline_update(win->statusline, &state);
+    }
+}
+
+static void window_on_viewer_changed(ViewerChanges changes,
+    gpointer user_data)
+{
+    window_apply(user_data, changes);
 }
 
 static void window_toggle_fullscreen(Window *win)
@@ -366,7 +334,7 @@ static void window_show_help_dialog(Window *win)
 /* Pre-filled with the current query, selected so typing replaces it */
 static void window_show_search_dialog(Window *win)
 {
-    const char *query = search_query(win->viewer->search);
+    const char *query = viewer_query(win->viewer);
     GtkEditable *entry = GTK_EDITABLE(win->search_entry);
 
     gtk_editable_set_text(entry, query != NULL ? query : "");
@@ -377,12 +345,16 @@ static void window_show_search_dialog(Window *win)
 
 ViewerMarkManager *window_get_mark_manager(Window *win)
 {
-    return win->mark_manager;
+    if (win->viewer == NULL) {
+        return NULL;
+    }
+
+    return group_selection_mark_manager(viewer_selection(win->viewer));
 }
 
-GroupSelection *window_get_group_selection(Window *win)
+const GroupSelection *window_get_group_selection(Window *win)
 {
-    return win->selection;
+    return viewer_selection(win->viewer);
 }
 
 const char *window_get_uri(Window *win)
@@ -390,128 +362,57 @@ const char *window_get_uri(Window *win)
     return win->uri;
 }
 
-static void window_redraw_document_windows(Window *win)
-{
-    app_redraw_windows(win->app, win->mark_manager);
-}
-
 static void window_on_outline_activated(PageTarget target,
     gpointer user_data)
 {
     Window *win = user_data;
 
-    viewer_goto_target(win->viewer, target);
-    window_redraw_document_windows(win);
+    window_apply(win, viewer_goto(win->viewer, target));
 }
 
-static void window_handle_request(Window *win, InputRequest request)
+static void window_handle_request(Window *win, ViewerRequest request,
+    unsigned int group)
 {
     switch (request) {
-    case INPUT_REQUEST_NONE:
+    case VIEWER_REQUEST_NONE:
         break;
-    case INPUT_REQUEST_OPEN_OUTLINE:
+    case VIEWER_REQUEST_OPEN_OUTLINE:
         outline_panel_set_open(win->outline_panel, true);
         break;
-    case INPUT_REQUEST_CLOSE_OUTLINE:
+    case VIEWER_REQUEST_CLOSE_OUTLINE:
         outline_panel_set_open(win->outline_panel, false);
         break;
-    case INPUT_REQUEST_OUTLINE_NEXT:
+    case VIEWER_REQUEST_OUTLINE_NEXT:
         outline_panel_step(win->outline_panel, 1);
         break;
-    case INPUT_REQUEST_OUTLINE_PREVIOUS:
+    case VIEWER_REQUEST_OUTLINE_PREVIOUS:
         outline_panel_step(win->outline_panel, -1);
         break;
-    case INPUT_REQUEST_OUTLINE_ACTIVATE:
+    case VIEWER_REQUEST_OUTLINE_ACTIVATE:
         outline_panel_activate(win->outline_panel);
         break;
-    case INPUT_REQUEST_OUTLINE_FOCUS_FILTER:
+    case VIEWER_REQUEST_OUTLINE_FOCUS_FILTER:
         outline_panel_focus_filter(win->outline_panel);
         break;
-    case INPUT_REQUEST_SHOW_SEARCH:
+    case VIEWER_REQUEST_SHOW_SEARCH:
         window_show_search_dialog(win);
         break;
-    case INPUT_REQUEST_SHOW_HELP:
+    case VIEWER_REQUEST_SHOW_HELP:
         window_show_help_dialog(win);
         break;
-    case INPUT_REQUEST_OPEN_FILE:
+    case VIEWER_REQUEST_OPEN_FILE:
         app_open_file_chooser(win->app);
         break;
-    case INPUT_REQUEST_RELOAD:
+    case VIEWER_REQUEST_RELOAD:
         app_reload_document(win->app, win->uri);
         break;
-    case INPUT_REQUEST_TOGGLE_FULLSCREEN:
+    case VIEWER_REQUEST_TOGGLE_FULLSCREEN:
         window_toggle_fullscreen(win);
         break;
-    case INPUT_REQUEST_OPEN_GROUP_WINDOW:
-        app_open_group_window(win->app, win, input_request_index(win->input));
+    case VIEWER_REQUEST_OPEN_GROUP_WINDOW:
+        app_open_group_window(win->app, win, group);
         break;
     }
-}
-
-static ViewportRules window_viewport_rules(void)
-{
-    return (ViewportRules){
-        .steps = g_config->steps,
-        .min_scale = g_config->min_scale,
-        .scale_step = g_config->scale_step,
-        .max_page_pixels = RENDERER_MAX_PAGE_PIXELS,
-    };
-}
-
-static void settle_marks(ViewerMarkManager *mark_manager,
-    const Viewport *viewport)
-{
-    for (unsigned int g = 0; g < NUM_GROUPS; g++) {
-        ViewerMarkGroup *group = mark_manager->groups[g];
-        for (unsigned int m = 0; group != NULL && m < NUM_MARKS; m++) {
-            if (group->marks[m] != NULL) {
-                viewport_settle(viewport, group->marks[m]);
-            }
-        }
-    }
-}
-
-static void window_update_statusline(Window *win)
-{
-    ViewerCursor *mark = group_selection_current_mark(win->selection);
-    const SearchTally tally = search_tally(win->viewer->search,
-        mark->current_page);
-    StatuslineState state = {
-        .page = mark->current_page,
-        .n_pages = document_version_n_pages(win->viewer->version),
-        .scale = viewport_scale(win->viewer->viewport, mark),
-        .center_mode = mark->center_mode,
-        .slide_mode = mark->slide_mode,
-        .group = group_selection_current_group(win->selection),
-        .mark = group_selection_current_mark_index(win->selection),
-        .pending_keys = input_pending(win->input),
-        .search_text = search_query(win->viewer->search),
-        .search_pending = search_seeking(win->viewer->search),
-        .search_position = tally.position,
-        .search_total = tally.total,
-        .search_scanning = !tally.complete,
-    };
-
-    statusline_update(win->statusline, &state);
-}
-
-static void window_on_search_changed(gpointer user_data)
-{
-    window_redraw(user_data);
-}
-
-static void window_on_search_found(int from, int to, gpointer user_data)
-{
-    Window *win = user_data;
-
-    if (viewer_goto_found_page(win->viewer, from, to)) {
-        window_redraw_document_windows(win);
-    }
-}
-
-static void window_on_search_tallied(gpointer user_data)
-{
-    window_update_statusline(user_data);
 }
 
 static gboolean on_key_pressed(GtkWidget *user_data, guint keyval,
@@ -523,10 +424,10 @@ static gboolean on_key_pressed(GtkWidget *user_data, guint keyval,
     UNUSED(event_controller);
 
     Window *win = (Window *)user_data;
+    const ViewerKeyResult result = viewer_key(win->viewer, keyval);
 
-    InputRequest request = input_feed(win->input, win->viewer, keyval);
-    window_handle_request(win, request);
-    window_redraw_document_windows(win);
+    window_handle_request(win, result.request, result.group);
+    window_apply(win, result.changes);
 
     return TRUE;
 }
@@ -544,7 +445,7 @@ static void on_scroll(GtkEventControllerScroll *controller, double dx,
         gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller));
     if (event) {
         state = gdk_event_get_modifier_state(event);
-        const InputScroll scroll = {
+        const ViewerScroll scroll = {
             .dx = dx,
             .dy = dy,
             .zoom = state == GDK_CONTROL_MASK,
@@ -552,10 +453,8 @@ static void on_scroll(GtkEventControllerScroll *controller, double dx,
                 GDK_SCROLL_UNIT_SURFACE,
             .time = gdk_event_get_time(event),
         };
-        input_scroll(win->input, win->viewer, &scroll);
+        window_apply(win, viewer_scroll(win->viewer, &scroll));
     }
-
-    window_redraw_document_windows(win);
 }
 
 static void on_scroll_begin(GtkEventControllerScroll *controller,
@@ -563,7 +462,7 @@ static void on_scroll_begin(GtkEventControllerScroll *controller,
 {
     UNUSED(controller);
 
-    input_scroll_begin(((Window *)user_data)->input);
+    viewer_scroll_begin(((Window *)user_data)->viewer);
 }
 
 static void on_scroll_end(GtkEventControllerScroll *controller,
@@ -571,7 +470,7 @@ static void on_scroll_end(GtkEventControllerScroll *controller,
 {
     UNUSED(controller);
 
-    input_scroll_end(((Window *)user_data)->input);
+    viewer_scroll_end(((Window *)user_data)->viewer);
 }
 
 static void on_resize(GtkDrawingArea *area, int width, int height,
@@ -579,19 +478,9 @@ static void on_resize(GtkDrawingArea *area, int width, int height,
 {
     UNUSED(area);
 
-    Window *win;
+    Window *win = (Window *)user_data;
 
-    win = (Window *)user_data;
-
-    viewport_set_view_size(win->viewer->viewport, width, height);
-    window_update_statusline(win);
-
-    if (win->fit_width_once_sized && width > 0) {
-        win->fit_width_once_sized = false;
-        viewport_fit_width(win->viewer->viewport,
-            viewer_current_mark(win->viewer));
-        window_redraw_document_windows(win);
-    }
+    window_apply(win, viewer_resize(win->viewer, width, height));
 }
 
 static void draw_function(GtkDrawingArea *area, cairo_t *cr, int width,
@@ -603,18 +492,16 @@ static void draw_function(GtkDrawingArea *area, cairo_t *cr, int width,
 
     Window *win = (Window *)user_data;
 
-    renderer_draw(win->renderer, cr, input_link_numbers_shown(win->input));
+    viewer_draw(win->viewer, cr);
 }
 
 static void on_search_entry_activate(GtkEntry *entry, gpointer user_data) {
     Window *win = (Window *)user_data;
     const gchar *text = gtk_editable_get_text(GTK_EDITABLE(entry));
-
-    search_set_query(win->viewer->search, text,
-        viewer_current_mark(win->viewer)->current_page);
+    const ViewerChanges changes = viewer_search(win->viewer, text);
 
     gtk_window_close(GTK_WINDOW(win->search_window));
-    window_redraw(win);
+    window_apply(win, changes);
 }
 
 static gboolean on_search_window_key_press(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer user_data)

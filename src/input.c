@@ -1,10 +1,9 @@
 #include <math.h>
 #include <stdlib.h>
 
-#include <gtk/gtk.h>
+#include <gdk/gdk.h>
 
 #include "input.h"
-#include "utils.h"
 
 /* A scroll event this long after the one before starts a new swipe */
 #define SWIPE_GAP_MS 250
@@ -24,7 +23,8 @@ struct Input {
     gboolean link_numbers_shown;
     Command last;
     Command last_jump;
-    unsigned int request_index;
+    /* For VIEWER_REQUEST_OPEN_GROUP_WINDOW */
+    unsigned int request_group;
     /* In notches */
     double scroll_total_x;
     double scroll_total_y;
@@ -34,11 +34,13 @@ struct Input {
     guint32 last_scroll_time;
 };
 
-static InputRequest dispatch(Input *input, Viewer *viewer, guint keyval);
+static ViewerKeyResult dispatch(Input *input, const InputTarget *target,
+    guint keyval);
 /* Records the Command as the last (jump) Command if it is one, then executes it */
-static InputRequest run_command(Input *input, Viewer *viewer,
+static ViewerRequest run_command(Input *input, const InputTarget *target,
     Command command, unsigned int flags);
-static InputRequest execute(Input *input, Viewer *viewer, Command command);
+static ViewerRequest execute(Input *input, const InputTarget *target,
+    Command command);
 static int page_turn_direction(CommandKind kind);
 static void clear_pending(Input *input);
 static void update_pending_text(Input *input);
@@ -72,25 +74,26 @@ void input_free(Input *input)
     g_free(input);
 }
 
-InputRequest input_feed(Input *input, Viewer *viewer, guint keyval)
+ViewerKeyResult input_feed(Input *input, const InputTarget *target,
+    guint keyval)
 {
-    InputRequest request = INPUT_REQUEST_NONE;
-
-    if (!keymap_is_modifier(keyval) &&
-        !(is_digit(keyval) && input->open_digits >= KEYMAP_MAX_DIGITS)) {
-        request = dispatch(input, viewer, keyval);
+    if (keymap_is_modifier(keyval) ||
+        (is_digit(keyval) && input->open_digits >= KEYMAP_MAX_DIGITS)) {
+        return (ViewerKeyResult){0};
     }
 
-    return request;
+    return dispatch(input, target, keyval);
 }
 
-void input_scroll(Input *input, Viewer *viewer, const InputScroll *scroll)
+ViewerChanges input_scroll(Input *input, const InputTarget *target,
+    const ViewerScroll *scroll)
 {
-    ViewerCursor *mark = viewer_current_mark(viewer);
+    ViewerCursor *mark = group_selection_current_mark(target->selection);
+    const Viewport *viewport = target->viewport;
     const guint32 since_last = scroll->time - input->last_scroll_time;
 
     if (scroll->zoom && mark->slide_mode) {
-        return;
+        return 0;
     }
 
     input->last_scroll_time = scroll->time;
@@ -98,11 +101,11 @@ void input_scroll(Input *input, Viewer *viewer, const InputScroll *scroll)
     if (!mark->slide_mode) {
         reset_scroll_totals(input);
         if (scroll->zoom) {
-            viewport_zoom(viewer->viewport, mark, -scroll->dy);
+            viewport_zoom(viewport, mark, -scroll->dy);
         } else {
-            viewport_scroll(viewer->viewport, mark, -scroll->dx, scroll->dy);
+            viewport_scroll(viewport, mark, -scroll->dx, scroll->dy);
         }
-        return;
+        return VIEWER_MARKS;
     }
 
     const gboolean swipe = input->swiping && scroll->pixels;
@@ -116,9 +119,13 @@ void input_scroll(Input *input, Viewer *viewer, const InputScroll *scroll)
     input->scroll_total_y += scroll->dy / notch;
 
     const int pages = swipe ? take_swipe_page(input) : take_wheel_pages(input);
-    if (pages != 0) {
-        viewport_turn_pages(viewer->viewport, mark, pages);
+    if (pages == 0) {
+        return 0;
     }
+
+    viewport_turn_pages(viewport, mark, pages);
+
+    return VIEWER_MARKS;
 }
 
 void input_scroll_begin(Input *input)
@@ -143,15 +150,15 @@ gboolean input_link_numbers_shown(const Input *input)
     return input->link_numbers_shown;
 }
 
-unsigned int input_request_index(const Input *input)
+/*
+ * Adds the key to the pending keys and runs the Command they complete, if
+ * any.
+ */
+static ViewerKeyResult dispatch(Input *input, const InputTarget *target,
+    guint keyval)
 {
-    return input->request_index;
-}
-
-/* Adds the key to the pending keys and runs the Command they complete, if any */
-static InputRequest dispatch(Input *input, Viewer *viewer, guint keyval)
-{
-    InputRequest request = INPUT_REQUEST_NONE;
+    ViewerKeyResult result = {.changes = VIEWER_STATUS};
+    const gboolean link_numbers_were_shown = input->link_numbers_shown;
     KeymapMatch found;
 
     g_assert(input->n_keys < input->keys_size);
@@ -162,7 +169,13 @@ static InputRequest dispatch(Input *input, Viewer *viewer, guint keyval)
 
     if (found.command.kind != COMMAND_NONE) {
         clear_pending(input);
-        request = run_command(input, viewer, found.command, found.flags);
+        result.request = run_command(input, target, found.command,
+            found.flags);
+        if (result.request == VIEWER_REQUEST_NONE) {
+            result.changes = VIEWER_MARKS;
+        } else if (result.request == VIEWER_REQUEST_OPEN_GROUP_WINDOW) {
+            result.group = input->request_group;
+        }
     } else if (found.partial) {
         input->open_digits = found.open_digits;
         input->link_numbers_shown = found.following;
@@ -170,12 +183,18 @@ static InputRequest dispatch(Input *input, Viewer *viewer, guint keyval)
         clear_pending(input);
     }
 
+    /* VIEWER_MARKS redraws this frame too */
+    if (input->link_numbers_shown != link_numbers_were_shown &&
+        !(result.changes & VIEWER_MARKS)) {
+        result.changes |= VIEWER_FRAME;
+    }
+
     update_pending_text(input);
 
-    return request;
+    return result;
 }
 
-static InputRequest run_command(Input *input, Viewer *viewer,
+static ViewerRequest run_command(Input *input, const InputTarget *target,
     Command command, unsigned int flags)
 {
     if (flags & KEYMAP_REPEATABLE) {
@@ -185,20 +204,23 @@ static InputRequest run_command(Input *input, Viewer *viewer,
         input->last_jump = command;
     }
 
-    return execute(input, viewer, command);
+    return execute(input, target, command);
 }
 
-static InputRequest execute(Input *input, Viewer *viewer, Command command)
+static ViewerRequest execute(Input *input, const InputTarget *target,
+    Command command)
 {
-    ViewerCursor *mark = viewer_current_mark(viewer);
-    const Viewport *viewport = viewer->viewport;
+    GroupSelection *selection = target->selection;
+    ViewerCursor *mark = group_selection_current_mark(selection);
+    const Viewport *viewport = target->viewport;
+    Search *search = target->search;
     const double count = command.count;
     const int direction = page_turn_direction(command.kind);
 
     /* In Slide mode, every movement Command turns pages instead */
     if (mark->slide_mode && direction != 0) {
         viewport_turn_pages(viewport, mark, direction * (int)command.count);
-        return INPUT_REQUEST_NONE;
+        return VIEWER_REQUEST_NONE;
     }
 
     switch (command.kind) {
@@ -229,10 +251,10 @@ static InputRequest execute(Input *input, Viewer *viewer, Command command)
         viewport_zoom(viewport, mark, -count);
         break;
     case COMMAND_SEARCH_NEXT:
-        search_seek(viewer->search, mark->current_page, (int)command.count);
+        search_seek(search, mark->current_page, (int)command.count);
         break;
     case COMMAND_SEARCH_PREVIOUS:
-        search_seek(viewer->search, mark->current_page, -(int)command.count);
+        search_seek(search, mark->current_page, -(int)command.count);
         break;
     case COMMAND_RESET_ZOOM:
         viewport_reset_zoom(viewport, mark);
@@ -256,80 +278,79 @@ static InputRequest execute(Input *input, Viewer *viewer, Command command)
         viewport_goto_page(viewport, mark, 0);
         break;
     case COMMAND_LAST_PAGE:
-        viewport_goto_page(viewport, mark,
-            document_version_n_pages(viewer->version) - 1);
+        viewport_goto_page(viewport, mark, target->n_pages - 1);
         break;
     case COMMAND_GOTO_PAGE:
         viewport_goto_page(viewport, mark, (int)command.count - 1);
         break;
     case COMMAND_FOLLOW_LINK:
-        viewer_follow_link(viewer, command.count);
+        target->follow_link(command.count, target->user_data);
         break;
     case COMMAND_SWITCH_MARK:
-        group_selection_switch_mark(viewer->selection, command.index);
+        group_selection_switch_mark(selection, command.index);
         break;
     case COMMAND_PREVIOUS_MARK:
-        group_selection_switch_to_previous_mark(viewer->selection);
+        group_selection_switch_to_previous_mark(selection);
         break;
     case COMMAND_CLEAR_MARK:
-        group_selection_clear_mark(viewer->selection, command.index);
+        group_selection_clear_mark(selection, command.index);
         break;
     case COMMAND_SWAP_MARK:
-        group_selection_swap_mark(viewer->selection, command.index);
+        group_selection_swap_mark(selection, command.index);
         break;
     case COMMAND_OVERWRITE_MARK:
-        group_selection_overwrite_mark(viewer->selection, command.index);
+        group_selection_overwrite_mark(selection, command.index);
         break;
     case COMMAND_SWITCH_GROUP:
-        group_selection_switch_group(viewer->selection, command.index);
+        group_selection_switch_group(selection, command.index);
         break;
     case COMMAND_PREVIOUS_GROUP:
-        group_selection_switch_to_previous_group(viewer->selection);
+        group_selection_switch_to_previous_group(selection);
         break;
     case COMMAND_SWAP_GROUP:
-        group_selection_swap_group(viewer->selection, command.index);
+        group_selection_swap_group(selection, command.index);
         break;
     case COMMAND_OVERWRITE_GROUP:
-        group_selection_overwrite_group(viewer->selection, command.index);
+        group_selection_overwrite_group(selection, command.index);
         break;
     case COMMAND_OPEN_GROUP_WINDOW:
-        input->request_index = command.index;
-        return INPUT_REQUEST_OPEN_GROUP_WINDOW;
+        input->request_group = command.index;
+        return VIEWER_REQUEST_OPEN_GROUP_WINDOW;
     case COMMAND_REPEAT:
         /* Never itself repeatable, so this does not recurse further */
-        execute(input, viewer, input->last);
+        execute(input, target, input->last);
         break;
     case COMMAND_REPEAT_JUMP:
-        execute(input, viewer, input->last_jump);
+        execute(input, target, input->last_jump);
         break;
     case COMMAND_SHOW_SEARCH:
-        return INPUT_REQUEST_SHOW_SEARCH;
+        return VIEWER_REQUEST_SHOW_SEARCH;
     case COMMAND_OPEN_FILE:
-        return INPUT_REQUEST_OPEN_FILE;
+        return VIEWER_REQUEST_OPEN_FILE;
     case COMMAND_RELOAD:
-        return INPUT_REQUEST_RELOAD;
+        return VIEWER_REQUEST_RELOAD;
     case COMMAND_TOGGLE_OUTLINE:
         if (input->mode == MODE_OUTLINE) {
             input->mode = MODE_NORMAL;
-            return INPUT_REQUEST_CLOSE_OUTLINE;
+            return VIEWER_REQUEST_CLOSE_OUTLINE;
         }
         input->mode = MODE_OUTLINE;
-        return INPUT_REQUEST_OPEN_OUTLINE;
+        return VIEWER_REQUEST_OPEN_OUTLINE;
     case COMMAND_OUTLINE_NEXT:
-        return INPUT_REQUEST_OUTLINE_NEXT;
+        return VIEWER_REQUEST_OUTLINE_NEXT;
     case COMMAND_OUTLINE_PREVIOUS:
-        return INPUT_REQUEST_OUTLINE_PREVIOUS;
+        return VIEWER_REQUEST_OUTLINE_PREVIOUS;
     case COMMAND_OUTLINE_FOCUS_FILTER:
-        return INPUT_REQUEST_OUTLINE_FOCUS_FILTER;
+        return VIEWER_REQUEST_OUTLINE_FOCUS_FILTER;
     case COMMAND_OUTLINE_ACTIVATE:
-        return INPUT_REQUEST_OUTLINE_ACTIVATE;
+        return VIEWER_REQUEST_OUTLINE_ACTIVATE;
     case COMMAND_TOGGLE_FULLSCREEN:
-        return INPUT_REQUEST_TOGGLE_FULLSCREEN;
+        return VIEWER_REQUEST_TOGGLE_FULLSCREEN;
     case COMMAND_SHOW_HELP:
-        return INPUT_REQUEST_SHOW_HELP;
+        return VIEWER_REQUEST_SHOW_HELP;
     }
 
-    return INPUT_REQUEST_NONE;
+    return VIEWER_REQUEST_NONE;
 }
 
 /* +1 for a movement Command forward, -1 back, and 0 for any other Command */

@@ -1,7 +1,6 @@
 #include <poppler.h>
 
 #include "document_version.h"
-#include "document_version_private.h"
 
 typedef struct {
     double width;
