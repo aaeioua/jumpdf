@@ -2,6 +2,8 @@
 
 #include <gio/gio.h>
 
+#include "document_version.h"
+
 typedef struct Document Document;
 
 /* Callback for when a Document is reloaded. */
@@ -18,7 +20,7 @@ Document *document_open(GFile *file, gboolean watch,
 void document_free(Document *document);
 
 const char *document_uri(const Document *document);
-GBytes *document_bytes(const Document *document);
+DocumentVersion *document_new_version(Document *document, GError **error);
 
 /* Reloads the document in the background. */
 void document_reload(Document *document);

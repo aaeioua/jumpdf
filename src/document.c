@@ -7,10 +7,16 @@ typedef struct {
     GCancellable *cancellable;
 } DocumentLoad;
 
+typedef struct {
+    GBytes *bytes;
+    /* Parsed from `bytes` to check that they open. NULL once handed out. */
+    DocumentVersion *checked;
+} DocumentContents;
+
 struct Document {
     GFile *file;
     char *uri;
-    GBytes *bytes;
+    DocumentContents contents;
     DocumentReloaded reloaded;
     gpointer user_data;
     /* NULL when not watching */
@@ -31,23 +37,25 @@ static void load_thread(GTask *task, gpointer source_object, gpointer data,
 static void load_done(GObject *source_object, GAsyncResult *result,
     gpointer user_data);
 static void load_free(DocumentLoad *load);
-static GBytes *read_version(GFile *file, GCancellable *cancellable,
-    GError **error);
+static gboolean read_contents(GFile *file, GCancellable *cancellable,
+    DocumentContents *contents, GError **error);
+static void contents_clear(DocumentContents *contents);
+static void contents_free(DocumentContents *contents);
 
 Document *document_open(GFile *file, gboolean watch,
     DocumentReloaded reloaded, gpointer user_data, GError **error)
 {
-    GBytes *bytes = read_version(file, NULL, error);
+    DocumentContents contents;
     Document *document;
 
-    if (bytes == NULL) {
+    if (!read_contents(file, NULL, &contents, error)) {
         return NULL;
     }
 
     document = g_new0(Document, 1);
     document->file = g_object_ref(file);
     document->uri = g_file_get_uri(file);
-    document->bytes = bytes;
+    document->contents = contents;
     document->reloaded = reloaded;
     document->user_data = user_data;
 
@@ -75,7 +83,7 @@ void document_free(Document *document)
         g_cancellable_cancel(document->load->cancellable);
     }
 
-    g_bytes_unref(document->bytes);
+    contents_clear(&document->contents);
     g_free(document->uri);
     g_object_unref(document->file);
     g_free(document);
@@ -86,9 +94,16 @@ const char *document_uri(const Document *document)
     return document->uri;
 }
 
-GBytes *document_bytes(const Document *document)
+DocumentVersion *document_new_version(Document *document, GError **error)
 {
-    return document->bytes;
+    DocumentVersion *version = document->contents.checked;
+
+    if (version != NULL) {
+        document->contents.checked = NULL;
+        return version;
+    }
+
+    return document_version_new(document->contents.bytes, error);
 }
 
 void document_reload(Document *document)
@@ -166,12 +181,13 @@ static void load_thread(GTask *task, gpointer source_object, gpointer data,
     UNUSED(source_object);
 
     GError *error = NULL;
-    GBytes *bytes = read_version(data, cancellable, &error);
+    DocumentContents *contents = g_new(DocumentContents, 1);
 
-    if (bytes == NULL) {
+    if (!read_contents(data, cancellable, contents, &error)) {
+        g_free(contents);
         g_task_return_error(task, error);
     } else {
-        g_task_return_pointer(task, bytes, (GDestroyNotify)g_bytes_unref);
+        g_task_return_pointer(task, contents, (GDestroyNotify)contents_free);
     }
 }
 
@@ -183,13 +199,14 @@ static void load_done(GObject *source_object, GAsyncResult *result,
     DocumentLoad *load = user_data;
     Document *document = load->document;
     GError *error = NULL;
-    GBytes *bytes = g_task_propagate_pointer(G_TASK(result), &error);
+    DocumentContents *contents = g_task_propagate_pointer(G_TASK(result),
+        &error);
 
     load_free(load);
 
     if (document == NULL) {
         g_clear_error(&error);
-        g_clear_pointer(&bytes, g_bytes_unref);
+        g_clear_pointer(&contents, contents_free);
         return;
     }
 
@@ -198,19 +215,20 @@ static void load_done(GObject *source_object, GAsyncResult *result,
     if (document->load_again) {
         document->load_again = FALSE;
         g_clear_error(&error);
-        g_clear_pointer(&bytes, g_bytes_unref);
+        g_clear_pointer(&contents, contents_free);
         document_start_load(document);
         return;
     }
 
-    if (bytes == NULL) {
+    if (contents == NULL) {
         g_printerr("Error reloading %s: %s\n", document->uri, error->message);
         g_error_free(error);
         return;
     }
 
-    g_bytes_unref(document->bytes);
-    document->bytes = bytes;
+    contents_clear(&document->contents);
+    document->contents = *contents;
+    g_free(contents);
 
     document->reloaded(document, document->user_data);
 }
@@ -221,23 +239,40 @@ static void load_free(DocumentLoad *load)
     g_free(load);
 }
 
-static GBytes *read_version(GFile *file, GCancellable *cancellable,
-    GError **error)
+/*
+ * Reads `file` whole and checks that it opens. FALSE, with `error` set, if
+ * not.
+ */
+static gboolean read_contents(GFile *file, GCancellable *cancellable,
+    DocumentContents *contents, GError **error)
 {
     GBytes *bytes = g_file_load_bytes(file, cancellable, NULL, error);
-    DocumentVersion *check;
+    DocumentVersion *checked;
 
     if (bytes == NULL) {
-        return NULL;
+        return FALSE;
     }
 
-    check = document_version_new(bytes, error);
-    if (check == NULL) {
+    checked = document_version_new(bytes, error);
+    if (checked == NULL) {
         g_bytes_unref(bytes);
-        return NULL;
+        return FALSE;
     }
 
-    document_version_free(check);
+    contents->bytes = bytes;
+    contents->checked = checked;
 
-    return bytes;
+    return TRUE;
+}
+
+static void contents_clear(DocumentContents *contents)
+{
+    g_clear_pointer(&contents->checked, document_version_free);
+    g_clear_pointer(&contents->bytes, g_bytes_unref);
+}
+
+static void contents_free(DocumentContents *contents)
+{
+    contents_clear(contents);
+    g_free(contents);
 }

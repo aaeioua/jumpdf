@@ -11,6 +11,7 @@ sources = [
     'statusline_layout.c',
     'statusline_format.c',
     'mark_store.c',
+    'open_documents.c',
     'viewer.c',
     'renderer.c',
     'input.c',

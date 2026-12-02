@@ -22,6 +22,8 @@ struct Viewer {
     Input *input;
     ViewerSetup setup;
     gboolean fit_width_pending;
+    /* The idle source that reports VIEWER_MARKS or 0 */
+    guint marks_report_id;
 };
 
 typedef struct {
@@ -37,6 +39,9 @@ static Viewport *viewport_new_for_document(const DocumentVersion *version,
 static void settle_marks(Viewer *viewer);
 static ViewerCursor *current_mark(const Viewer *viewer);
 static InputTarget input_target(Viewer *viewer);
+static ViewerChanges report_marks_later(Viewer *viewer,
+    ViewerChanges changes);
+static gboolean report_marks(gpointer user_data);
 static void report(Viewer *viewer, ViewerChanges changes);
 static void on_rendered(gpointer user_data);
 static void on_search_changed(gpointer user_data);
@@ -74,6 +79,7 @@ void viewer_free(Viewer *viewer)
         return;
     }
 
+    g_clear_handle_id(&viewer->marks_report_id, g_source_remove);
     part_clear(&viewer->part);
     input_free(viewer->input);
     viewer_mark_manager_detach(viewer->selection);
@@ -93,21 +99,25 @@ ViewerChanges viewer_show_version(Viewer *viewer, DocumentVersion *version)
     renderer_take_surfaces(viewer->part.renderer, old.renderer);
     part_clear(&old);
 
-    return VIEWER_FRAME | VIEWER_STATUS;
+    return VIEWER_VERSION | VIEWER_FRAME | VIEWER_STATUS;
 }
 
 ViewerKeyResult viewer_key(Viewer *viewer, guint keyval)
 {
     const InputTarget target = input_target(viewer);
+    ViewerKeyResult result = input_feed(viewer->input, &target, keyval);
 
-    return input_feed(viewer->input, &target, keyval);
+    result.changes = report_marks_later(viewer, result.changes);
+
+    return result;
 }
 
 ViewerChanges viewer_scroll(Viewer *viewer, const ViewerScroll *scroll)
 {
     const InputTarget target = input_target(viewer);
 
-    return input_scroll(viewer->input, &target, scroll);
+    return report_marks_later(viewer,
+        input_scroll(viewer->input, &target, scroll));
 }
 
 void viewer_scroll_begin(Viewer *viewer)
@@ -127,7 +137,7 @@ ViewerChanges viewer_resize(Viewer *viewer, int width, int height)
     if (viewer->fit_width_pending && width > 0) {
         viewer->fit_width_pending = FALSE;
         viewport_fit_width(viewer->part.viewport, current_mark(viewer));
-        return VIEWER_MARKS;
+        return report_marks_later(viewer, VIEWER_MARKS);
     }
 
     return VIEWER_FRAME | VIEWER_STATUS;
@@ -150,7 +160,7 @@ ViewerChanges viewer_goto(Viewer *viewer, PageTarget target)
     viewport_goto_dest(viewer->part.viewport, current_mark(viewer),
         target.page, target.has_top, target.top);
 
-    return VIEWER_MARKS;
+    return report_marks_later(viewer, VIEWER_MARKS);
 }
 
 gboolean viewer_draw(Viewer *viewer, cairo_t *cr)
@@ -199,6 +209,11 @@ const char *viewer_query(const Viewer *viewer)
 const GroupSelection *viewer_selection(const Viewer *viewer)
 {
     return viewer->selection;
+}
+
+GArray *viewer_outline(const Viewer *viewer)
+{
+    return document_version_outline(viewer->part.version);
 }
 
 static void part_init(ViewerPart *part, Viewer *viewer,
@@ -274,6 +289,30 @@ static InputTarget input_target(Viewer *viewer)
         .follow_link = follow_link,
         .user_data = viewer,
     };
+}
+
+static ViewerChanges report_marks_later(Viewer *viewer, ViewerChanges changes)
+{
+    if (!(changes & VIEWER_MARKS)) {
+        return changes;
+    }
+
+    if (viewer->marks_report_id == 0) {
+        viewer->marks_report_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
+            report_marks, viewer, NULL);
+    }
+
+    return (changes & ~VIEWER_MARKS) | VIEWER_FRAME | VIEWER_STATUS;
+}
+
+static gboolean report_marks(gpointer user_data)
+{
+    Viewer *viewer = user_data;
+
+    viewer->marks_report_id = 0;
+    report(viewer, VIEWER_MARKS);
+
+    return G_SOURCE_REMOVE;
 }
 
 static void report(Viewer *viewer, ViewerChanges changes)

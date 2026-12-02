@@ -13,6 +13,7 @@
 #include "statusline.h"
 #include "outline_panel.h"
 
+static void window_build_for_viewer(Window *win, const char *title);
 static void window_apply(Window *win, ViewerChanges changes);
 static void window_on_viewer_changed(ViewerChanges changes,
     gpointer user_data);
@@ -61,13 +62,8 @@ struct _Window {
     GtkWidget *search_entry;
     GtkEventController *search_event_controller;
 
-    /*
-    This reference to App is necessary, as the Window is not associated
-    with a GtkApplication in the destruction phase, making
-    gtk_window_get_application not viable.
-    */
     App *app;
-    char *uri;
+    OpenDocuments *documents;
     Viewer *viewer;
 };
 
@@ -75,7 +71,6 @@ G_DEFINE_TYPE(Window, window, GTK_TYPE_APPLICATION_WINDOW)
 
 static void window_init(Window *win)
 {
-    win->uri = NULL;
     win->viewer = NULL;
     win->outline_panel = NULL;
 
@@ -139,16 +134,10 @@ static void window_finalize(GObject *object)
 {
     Window *win = (Window *)object;
 
-    viewer_free(win->viewer);
-    win->viewer = NULL;
-
-    if (win->uri != NULL) {
-        app_save_document(win->app, win->uri);
+    if (win->viewer != NULL) {
+        open_documents_free_viewer(win->documents, win->viewer);
+        win->viewer = NULL;
     }
-
-    /* URI freed last since it indicates a document is in use. */
-    app_remove_window(win->app, win);
-    g_clear_pointer(&win->uri, g_free);
 
     G_OBJECT_CLASS(window_parent_class)->finalize(object);
 }
@@ -158,77 +147,72 @@ static void window_class_init(WindowClass *class)
     G_OBJECT_CLASS(class)->finalize = window_finalize;
 }
 
-Window *window_new(App *app)
+Window *window_new(App *app, OpenDocuments *documents)
 {
     Window *win = g_object_new(WINDOW_TYPE, "application", app, NULL);
     win->app = app;
+    win->documents = documents;
 
     return win;
 }
 
-void window_open(Window *win, GFile *file, GroupSelection *selection,
-    DocumentVersion *version, gboolean fit_width_once_sized)
+gboolean window_open(Window *win, GFile *file, GError **error)
 {
-    GError *error = NULL;
+    GError *info_error = NULL;
     GFileInfo *file_info;
-    GArray *outline = document_version_outline(version);
-    const ViewerSetup setup = {
-        .steps = g_config->steps,
-        .min_scale = g_config->min_scale,
-        .scale_step = g_config->scale_step,
-        .keymap = g_config->keymap,
-        .fit_width_once_sized = fit_width_once_sized,
-        .changed = window_on_viewer_changed,
-        .user_data = win,
-    };
 
-    win->uri = g_file_get_uri(file);
-    win->viewer = viewer_new(version, selection, &setup);
+    win->viewer = open_documents_new_viewer(win->documents, file,
+        window_on_viewer_changed, win, error);
+    if (win->viewer == NULL) {
+        return FALSE;
+    }
 
-    win->outline_panel = outline_panel_new(outline,
+    file_info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME, G_FILE_QUERY_INFO_NONE, NULL, &info_error);
+    if (file_info == NULL) {
+        g_printerr("GFile: %s\n", info_error->message);
+        g_error_free(info_error);
+        window_build_for_viewer(win, NULL);
+    } else {
+        window_build_for_viewer(win, g_file_info_get_display_name(file_info));
+        g_object_unref(file_info);
+    }
+
+    return TRUE;
+}
+
+gboolean window_open_group(Window *win, Window *opener, unsigned int group,
+    GError **error)
+{
+    win->viewer = open_documents_new_group_viewer(win->documents,
+        opener->viewer, group, window_on_viewer_changed, win, error);
+    if (win->viewer == NULL) {
+        return FALSE;
+    }
+
+    window_build_for_viewer(win, gtk_window_get_title(GTK_WINDOW(opener)));
+
+    return TRUE;
+}
+
+static void window_build_for_viewer(Window *win, const char *title)
+{
+    win->outline_panel = outline_panel_new(viewer_outline(win->viewer),
         window_on_outline_activated, win);
     gtk_box_prepend(GTK_BOX(win->main_container),
         GTK_WIDGET(win->outline_panel));
 
     window_apply(win, VIEWER_STATUS);
 
-    file_info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_DISPLAY_NAME, G_FILE_QUERY_INFO_NONE, NULL, &error);
-    if (file_info == NULL) {
-        g_printerr("GFile: %s\n", error->message);
-        g_error_free(error);
-    } else {
-        gtk_window_set_title(GTK_WINDOW(win), g_file_info_get_display_name(file_info));
-        g_object_unref(file_info);
+    if (title != NULL) {
+        gtk_window_set_title(GTK_WINDOW(win), title);
     }
-}
-
-/* The old version stays when the bytes don't parse */
-void window_reload(Window *win, GBytes *bytes)
-{
-    GError *error = NULL;
-    DocumentVersion *version = document_version_new(bytes, &error);
-
-    if (version == NULL) {
-        g_printerr("Error reloading %s: %s\n", win->uri, error->message);
-        g_error_free(error);
-        return;
-    }
-
-    outline_panel_set_entries(win->outline_panel,
-        document_version_outline(version));
-    window_apply(win, viewer_show_version(win->viewer, version));
-}
-
-void window_redraw(Window *win)
-{
-    window_apply(win, VIEWER_FRAME | VIEWER_STATUS);
 }
 
 static void window_apply(Window *win, ViewerChanges changes)
 {
-    if (changes & VIEWER_MARKS) {
-        app_redraw_windows(win->app, window_get_mark_manager(win));
-        return;
+    if (changes & VIEWER_VERSION) {
+        outline_panel_set_entries(win->outline_panel,
+            viewer_outline(win->viewer));
     }
 
     if (changes & VIEWER_FRAME) {
@@ -343,25 +327,6 @@ static void window_show_search_dialog(Window *win)
     gtk_editable_select_region(entry, 0, -1);
 }
 
-ViewerMarkManager *window_get_mark_manager(Window *win)
-{
-    if (win->viewer == NULL) {
-        return NULL;
-    }
-
-    return group_selection_mark_manager(viewer_selection(win->viewer));
-}
-
-const GroupSelection *window_get_group_selection(Window *win)
-{
-    return viewer_selection(win->viewer);
-}
-
-const char *window_get_uri(Window *win)
-{
-    return win->uri;
-}
-
 static void window_on_outline_activated(PageTarget target,
     gpointer user_data)
 {
@@ -404,7 +369,7 @@ static void window_handle_request(Window *win, ViewerRequest request,
         app_open_file_chooser(win->app);
         break;
     case VIEWER_REQUEST_RELOAD:
-        app_reload_document(win->app, win->uri);
+        open_documents_reload(win->documents, win->viewer);
         break;
     case VIEWER_REQUEST_TOGGLE_FULLSCREEN:
         window_toggle_fullscreen(win);
@@ -515,7 +480,7 @@ static gboolean on_search_window_key_press(GtkEventControllerKey *controller, gu
     switch (keyval) {
     case GDK_KEY_Escape:
         gtk_window_close(GTK_WINDOW(win->search_window));
-        window_redraw(win);
+        window_apply(win, VIEWER_FRAME | VIEWER_STATUS);
         return TRUE;
     default:
         return FALSE;

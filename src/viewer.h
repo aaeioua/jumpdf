@@ -12,9 +12,14 @@ typedef struct Viewer Viewer;
 
 /* What a change needs redrawn */
 typedef enum {
+    /* This window's statusline */
     VIEWER_STATUS = 1 << 0,
+    /* This window's frame */
     VIEWER_FRAME = 1 << 1,
+    /* A Mark or Group changed */
     VIEWER_MARKS = 1 << 2,
+    /* The Document version changed */
+    VIEWER_VERSION = 1 << 3,
 } ViewerChanges;
 
 /* What the window must do itself after a key */
@@ -66,6 +71,7 @@ typedef struct {
 
 Viewer *viewer_new(DocumentVersion *version, GroupSelection *selection,
     const ViewerSetup *setup);
+/* Detaches the Group selection, which becomes the remembered one */
 void viewer_free(Viewer *viewer);
 
 /* A Reload: takes `version` and frees the old one */
@@ -84,3 +90,5 @@ gboolean viewer_draw(Viewer *viewer, cairo_t *cr);
 StatuslineState viewer_status(const Viewer *viewer);
 const char *viewer_query(const Viewer *viewer);
 const GroupSelection *viewer_selection(const Viewer *viewer);
+/* Returns a new array of OutlineEntry */
+GArray *viewer_outline(const Viewer *viewer);
