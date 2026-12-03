@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdlib.h>
 
 #include "config.h"
@@ -94,8 +95,8 @@ void config_set_steps(Config *config, int steps)
 
 void config_set_min_scale(Config *config, double min_scale)
 {
-    if (min_scale <= 0.0) {
-        g_printerr("\"min_scale\" must be greater than 0.0. Using default value.\n");
+    if (!isfinite(min_scale) || min_scale <= 0.0) {
+        g_printerr("\"min_scale\" must be a finite number greater than 0.0. Using default value.\n");
         config->min_scale = DEFAULT_MIN_SCALE;
     } else {
         config->min_scale = min_scale;
@@ -104,8 +105,8 @@ void config_set_min_scale(Config *config, double min_scale)
 
 void config_set_scale_step(Config *config, double scale_step)
 {
-    if (scale_step <= 0.0) {
-        g_printerr("\"scale_step\" must be greater than 0.0. Using default value.\n");
+    if (!isfinite(scale_step) || scale_step <= 0.0) {
+        g_printerr("\"scale_step\" must be a finite number greater than 0.0. Using default value.\n");
         config->scale_step = DEFAULT_SCALE_STEP;
     } else {
         config->scale_step = scale_step;
