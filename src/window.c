@@ -130,6 +130,18 @@ static void window_init(Window *win)
     gtk_window_set_title(GTK_WINDOW(win), APP_NAME_STR);
 }
 
+static void window_dispose(GObject *object)
+{
+    Window *win = (Window *)object;
+
+    if (win->search_window != NULL) {
+        gtk_window_destroy(GTK_WINDOW(win->search_window));
+        win->search_window = NULL;
+    }
+
+    G_OBJECT_CLASS(window_parent_class)->dispose(object);
+}
+
 static void window_finalize(GObject *object)
 {
     Window *win = (Window *)object;
@@ -144,6 +156,7 @@ static void window_finalize(GObject *object)
 
 static void window_class_init(WindowClass *class)
 {
+    G_OBJECT_CLASS(class)->dispose = window_dispose;
     G_OBJECT_CLASS(class)->finalize = window_finalize;
 }
 
@@ -260,6 +273,7 @@ static void window_show_help_dialog(Window *win)
     gtk_window_set_title(GTK_WINDOW(dialog), "Help");
     gtk_window_set_modal(GTK_WINDOW(dialog), TRUE);
     gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(win));
+    gtk_window_set_destroy_with_parent(GTK_WINDOW(dialog), TRUE);
     win_surface = gtk_native_get_surface(GTK_NATIVE(win));
     win_width = gdk_surface_get_width(win_surface);
     win_height = gdk_surface_get_height(win_surface);
