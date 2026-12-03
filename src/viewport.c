@@ -143,7 +143,7 @@ ViewportRect viewport_layout_page_rect(const Viewport *viewport,
 
     return (ViewportRect){
         .x = layout->column_left + center_offset,
-        .y = y,
+        .y = round(y),
         .width = width,
         .height = size.height * layout->scale
     };
