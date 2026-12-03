@@ -146,6 +146,7 @@ static void on_file_changed(GFileMonitor *monitor, GFile *file,
 
     switch (event_type) {
     case G_FILE_MONITOR_EVENT_CHANGES_DONE_HINT:
+    case G_FILE_MONITOR_EVENT_MOVED_IN:
         if (g_file_equal(file, document->file)) {
             document_reload(document);
         }
