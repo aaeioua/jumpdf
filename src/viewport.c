@@ -10,9 +10,11 @@ struct Viewport {
     double max_scale;
     double view_width;
     double view_height;
+    double device_scale;
 };
 
 static bool rules_are_valid(const ViewportRules *rules);
+static double to_device_pixel(const Viewport *viewport, double position);
 static int clamp_page(const Viewport *viewport, int page);
 static void bring_into_range(const Viewport *viewport, ViewerCursor *mark);
 static int page_at_centre(const Viewport *viewport, int page,
@@ -37,6 +39,7 @@ Viewport *viewport_new(const ViewportSize *page_sizes, int n_pages,
         sizeof(ViewportSize) * n_pages);
     viewport->n_pages = n_pages;
     viewport->rules = *rules;
+    viewport->device_scale = 1.0;
 
     double largest_side = 0;
     for (int i = 0; i < n_pages; i++) {
@@ -74,6 +77,18 @@ ViewportSize viewport_get_view_size(const Viewport *viewport)
     };
 }
 
+void viewport_set_device_scale(Viewport *viewport, double device_scale)
+{
+    if (isfinite(device_scale) && device_scale > 0) {
+        viewport->device_scale = device_scale;
+    }
+}
+
+double viewport_get_device_scale(const Viewport *viewport)
+{
+    return viewport->device_scale;
+}
+
 ViewportSize viewport_get_page_size(const Viewport *viewport, int page)
 {
     return viewport->page_sizes[clamp_page(viewport, page)];
@@ -108,7 +123,8 @@ ViewportLayout viewport_layout(const Viewport *viewport,
 
     const double current_height = viewport->page_sizes[current_page].height;
     const double span = span_from(viewport, current_page, mark->y_offset);
-    const double current_top = round(viewport->view_height / 2.0 -
+    const double current_top = to_device_pixel(viewport,
+        viewport->view_height / 2.0 -
         scale * (current_height / 2.0 + mark->y_offset / steps * span));
 
     ViewportLayout layout = { .scale = scale };
@@ -120,8 +136,9 @@ ViewportLayout viewport_layout(const Viewport *viewport,
     }
 
     const double max_width = layout.max_page_width;
-    layout.column_left = round(viewport->view_width / 2.0 -
-        scale * max_width / 2.0 + (x_offset / steps) * max_width);
+    layout.column_left = to_device_pixel(viewport,
+        viewport->view_width / 2.0 - scale * max_width / 2.0 +
+        (x_offset / steps) * max_width);
 
     return layout;
 }
@@ -138,12 +155,12 @@ ViewportRect viewport_layout_page_rect(const Viewport *viewport,
 
     const ViewportSize size = viewport->page_sizes[page];
     const double width = size.width * layout->scale;
-    const double center_offset = round(
+    const double center_offset = to_device_pixel(viewport,
         (layout->max_page_width * layout->scale - width) / 2.0);
 
     return (ViewportRect){
         .x = layout->column_left + center_offset,
-        .y = round(y),
+        .y = to_device_pixel(viewport, y),
         .width = width,
         .height = size.height * layout->scale
     };
@@ -283,6 +300,12 @@ static bool rules_are_valid(const ViewportRules *rules)
         rules->max_page_pixels > 0;
 }
 
+/* The nearest whole device pixel to `position`, in pixels of the view */
+static double to_device_pixel(const Viewport *viewport, double position)
+{
+    return round(position * viewport->device_scale) / viewport->device_scale;
+}
+
 static int clamp_page(const Viewport *viewport, int page)
 {
     return CLAMP(page, 0, viewport->n_pages - 1);
@@ -409,7 +432,9 @@ static ViewportLayout slide_layout(const Viewport *viewport, int page,
         .to = page,
         .scale = scale,
         .max_page_width = size.width,
-        .stack_top = round((viewport->view_height - scale * size.height) / 2.0),
-        .column_left = round((viewport->view_width - scale * size.width) / 2.0),
+        .stack_top = to_device_pixel(viewport,
+            (viewport->view_height - scale * size.height) / 2.0),
+        .column_left = to_device_pixel(viewport,
+            (viewport->view_width - scale * size.width) / 2.0),
     };
 }

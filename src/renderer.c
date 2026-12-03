@@ -10,22 +10,24 @@
 #define PREFETCH_PAGES 1
 #define LINK_NUMBER_FONT_SIZE 12
 
-/*
- * Guarded by `mutex`. A scale of 0 means none, since real scales are > 0.
- * A render ending on a worker publishes its surface or failure.
- */
+/* A scale of 0 means none, since real scales are > 0 */
+typedef struct {
+    double scale;
+    double device_scale;
+} RenderScale;
+
 typedef struct {
     GMutex mutex;
     /* The last render published, at surface_scale; NULL if none */
     cairo_surface_t *surface;
     /*
-     * 0 for a surface taken from another renderer's version of the
+     * None for a surface taken from another renderer's version of the
      * document, which is old at every scale
      */
-    double surface_scale;
-    /* 0 while the page is not wanted */
-    double wanted_scale;
-    double failed_scale;
+    RenderScale surface_scale;
+    /* None while the page is not wanted */
+    RenderScale wanted_scale;
+    RenderScale failed_scale;
     /* Bumped when the page stops being wanted, to ignore running renders */
     guint64 generation;
     gboolean in_progress;
@@ -44,7 +46,7 @@ typedef struct {
     DocumentVersion *version;
     int page;
     guint64 generation;
-    double scale;
+    RenderScale scale;
 } RenderJob;
 
 struct Renderer {
@@ -65,7 +67,9 @@ struct Renderer {
 };
 
 static void renderer_want_pages(Renderer *renderer, int wanted_from,
-    int wanted_to, double scale);
+    int wanted_to, RenderScale scale);
+static RenderScale renderer_page_scale(const Renderer *renderer, int page,
+    RenderScale scale);
 static void renderer_drop_page(RendererPageState *page_state);
 static gboolean renderer_draw_page(Renderer *renderer, cairo_t *cr,
     const RendererFrame *frame, int page_idx);
@@ -75,13 +79,11 @@ static void renderer_draw_highlights(cairo_t *cr, const ViewportRect *rect,
     double scale, const PageRect *rects, guint n_rects);
 static void renderer_draw_link_numbers(cairo_t *cr, const Viewport *viewport,
     const GArray *link_numbers);
-static gboolean renderer_request_page_for_layout(Renderer *renderer,
-    const ViewportLayout *layout, int page_idx);
+static gboolean renderer_request_page(Renderer *renderer, int page_idx);
 static gboolean renderer_page_settled_locked(
-    const RendererPageState *page_state, double scale);
-static gboolean renderer_failed_at_locked(const RendererPageState *page_state,
-    double scale);
-static gboolean scales_equal(double left, double right);
+    const RendererPageState *page_state);
+static gboolean renderer_failed_locked(const RendererPageState *page_state);
+static gboolean scales_equal(RenderScale left, RenderScale right);
 static RenderJob *renderer_create_job_locked(RendererPageState *page_state,
     DocumentVersion *version, int page);
 static void render_job_free(RenderJob *job);
@@ -169,12 +171,12 @@ void renderer_take_surfaces(Renderer *to, Renderer *from)
 
         g_mutex_lock(&from_state->mutex);
         cairo_surface_t *surface = g_steal_pointer(&from_state->surface);
-        from_state->surface_scale = 0;
+        from_state->surface_scale = (RenderScale){0};
         g_mutex_unlock(&from_state->mutex);
 
         g_mutex_lock(&to_state->mutex);
         to_state->surface = surface;
-        to_state->surface_scale = 0;
+        to_state->surface_scale = (RenderScale){0};
         g_mutex_unlock(&to_state->mutex);
     }
 
@@ -197,9 +199,13 @@ gboolean renderer_draw(Renderer *renderer, cairo_t *cr,
     const int wanted_from = MAX(0, layout.from - PREFETCH_PAGES);
     const int wanted_to = MIN(renderer->page_count - 1,
         layout.to + PREFETCH_PAGES);
+    const RenderScale scale = {
+        .scale = layout.scale,
+        .device_scale = viewport_get_device_scale(viewport),
+    };
     gboolean settled = TRUE;
 
-    renderer_want_pages(renderer, wanted_from, wanted_to, layout.scale);
+    renderer_want_pages(renderer, wanted_from, wanted_to, scale);
 
     if (mark->dark_mode) {
         cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
@@ -221,13 +227,13 @@ gboolean renderer_draw(Renderer *renderer, cairo_t *cr,
     }
 
     for (int i = layout.from; i <= layout.to; i++) {
-        settled &= renderer_request_page_for_layout(renderer, &layout, i);
+        settled &= renderer_request_page(renderer, i);
     }
     for (int i = layout.to + 1; i <= wanted_to; i++) {
-        settled &= renderer_request_page_for_layout(renderer, &layout, i);
+        settled &= renderer_request_page(renderer, i);
     }
     for (int i = layout.from - 1; i >= wanted_from; i--) {
-        settled &= renderer_request_page_for_layout(renderer, &layout, i);
+        settled &= renderer_request_page(renderer, i);
     }
 
     return settled;
@@ -238,7 +244,7 @@ gboolean renderer_draw(Renderer *renderer, cairo_t *cr,
  * each page in [wanted_from, wanted_to] want `scale`
  */
 static void renderer_want_pages(Renderer *renderer, int wanted_from,
-    int wanted_to, double scale)
+    int wanted_to, RenderScale scale)
 {
     if (renderer->last_wanted_from >= 0) {
         for (int i = renderer->last_wanted_from;
@@ -253,20 +259,40 @@ static void renderer_want_pages(Renderer *renderer, int wanted_from,
 
     for (int i = wanted_from; i <= wanted_to; i++) {
         RendererPageState *page_state = &renderer->page_states[i];
+        const RenderScale page_scale = renderer_page_scale(renderer, i, scale);
         g_mutex_lock(&page_state->mutex);
-        page_state->wanted_scale = scale;
+        page_state->wanted_scale = page_scale;
         g_mutex_unlock(&page_state->mutex);
     }
+}
+
+/*
+ * `scale` with the device scale lowered where the page would pass
+ * RENDERER_MAX_PAGE_PIXELS at it, but not below 1.
+ */
+static RenderScale renderer_page_scale(const Renderer *renderer, int page,
+    RenderScale scale)
+{
+    double width, height;
+    document_version_page_size(renderer->version, page, &width, &height);
+    const double largest_side = scale.scale * MAX(width, height);
+
+    if (largest_side * scale.device_scale > RENDERER_MAX_PAGE_PIXELS) {
+        scale.device_scale = MIN(scale.device_scale,
+            MAX(1.0, RENDERER_MAX_PAGE_PIXELS / largest_side));
+    }
+
+    return scale;
 }
 
 static void renderer_drop_page(RendererPageState *page_state)
 {
     g_mutex_lock(&page_state->mutex);
     page_state->generation++;
-    page_state->wanted_scale = 0;
-    page_state->failed_scale = 0;
+    page_state->wanted_scale = (RenderScale){0};
+    page_state->failed_scale = (RenderScale){0};
     g_clear_pointer(&page_state->surface, cairo_surface_destroy);
-    page_state->surface_scale = 0;
+    page_state->surface_scale = (RenderScale){0};
     g_mutex_unlock(&page_state->mutex);
 }
 
@@ -286,13 +312,12 @@ static gboolean renderer_draw_page(Renderer *renderer, cairo_t *cr,
     RendererPageState *page_state = &renderer->page_states[page_idx];
     g_mutex_lock(&page_state->mutex);
     const gboolean has_surface = page_state->surface != NULL;
-    const gboolean failed = renderer_failed_at_locked(page_state,
-        layout->scale);
-    const gboolean settled = renderer_page_settled_locked(page_state,
-        layout->scale);
+    const gboolean failed = renderer_failed_locked(page_state);
+    const gboolean settled = renderer_page_settled_locked(page_state);
     if (has_surface) {
         draw_page_surface(cr, &rect, page_state->surface,
-            scales_equal(page_state->surface_scale, layout->scale));
+            scales_equal(page_state->surface_scale,
+                page_state->wanted_scale));
     }
     g_mutex_unlock(&page_state->mutex);
 
@@ -318,7 +343,7 @@ static gboolean renderer_draw_page(Renderer *renderer, cairo_t *cr,
 }
 
 /*
- * A `current` surface was rendered at the layout's scale; any other is
+ * A `current` surface was rendered at the scale its page wants; any other is
  * scaled to fill `rect`
  */
 static void draw_page_surface(cairo_t *cr, const ViewportRect *rect,
@@ -330,12 +355,16 @@ static void draw_page_surface(cairo_t *cr, const ViewportRect *rect,
         return;
     }
 
+    double device_x, device_y;
+    cairo_surface_get_device_scale(surface, &device_x, &device_y);
+    const double width = cairo_image_surface_get_width(surface) / device_x;
+    const double height = cairo_image_surface_get_height(surface) / device_y;
+
     cairo_save(cr);
     cairo_rectangle(cr, rect->x, rect->y, rect->width, rect->height);
     cairo_clip(cr);
     cairo_translate(cr, rect->x, rect->y);
-    cairo_scale(cr, rect->width / cairo_image_surface_get_width(surface),
-        rect->height / cairo_image_surface_get_height(surface));
+    cairo_scale(cr, rect->width / width, rect->height / height);
     cairo_set_source_surface(cr, surface, 0, 0);
     cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
     cairo_paint(cr);
@@ -400,15 +429,13 @@ static void renderer_draw_link_numbers(cairo_t *cr, const Viewport *viewport,
  * Requests a render of a wanted page that needs one and returns whether
  * the page was settled
  */
-static gboolean renderer_request_page_for_layout(Renderer *renderer,
-    const ViewportLayout *layout, int page_idx)
+static gboolean renderer_request_page(Renderer *renderer, int page_idx)
 {
     RendererPageState *page_state = &renderer->page_states[page_idx];
     RenderJob *job = NULL;
 
     g_mutex_lock(&page_state->mutex);
-    const gboolean settled = renderer_page_settled_locked(page_state,
-        layout->scale);
+    const gboolean settled = renderer_page_settled_locked(page_state);
     if (!settled && !page_state->in_progress) {
         job = renderer_create_job_locked(page_state, renderer->version,
             page_idx);
@@ -422,25 +449,29 @@ static gboolean renderer_request_page_for_layout(Renderer *renderer,
     return settled;
 }
 
-/* Rendered at `scale`, or failed at it: no render at `scale` is needed */
+/*
+ * Rendered at the scale it wants, or failed at it: no render at that scale
+ * is needed
+ */
 static gboolean renderer_page_settled_locked(
-    const RendererPageState *page_state, double scale)
+    const RendererPageState *page_state)
 {
     return (page_state->surface != NULL &&
-        scales_equal(page_state->surface_scale, scale)) ||
-        renderer_failed_at_locked(page_state, scale);
+        scales_equal(page_state->surface_scale, page_state->wanted_scale)) ||
+        renderer_failed_locked(page_state);
 }
 
-static gboolean renderer_failed_at_locked(const RendererPageState *page_state,
-    double scale)
+/* Failed at the scale it wants */
+static gboolean renderer_failed_locked(const RendererPageState *page_state)
 {
-    return page_state->failed_scale > 0 &&
-        scales_equal(page_state->failed_scale, scale);
+    return page_state->failed_scale.scale > 0 &&
+        scales_equal(page_state->failed_scale, page_state->wanted_scale);
 }
 
-static gboolean scales_equal(double left, double right)
+static gboolean scales_equal(RenderScale left, RenderScale right)
 {
-    return fabs(left - right) < SCALE_EPSILON;
+    return fabs(left.scale - right.scale) < SCALE_EPSILON &&
+        fabs(left.device_scale - right.device_scale) < SCALE_EPSILON;
 }
 
 /* A render of the page at the scale it wants; marks the render running */
@@ -495,26 +526,31 @@ static void render_page_async(gpointer data, gpointer user_data)
     Renderer *renderer = user_data;
     RendererPageState *page_state = job->page_state;
 
+    const RenderScale scale = job->scale;
     cairo_surface_t *page_surface = document_version_render(job->version,
-        job->page, job->scale);
+        job->page, scale.scale * scale.device_scale);
+    if (page_surface != NULL) {
+        cairo_surface_set_device_scale(page_surface, scale.device_scale,
+            scale.device_scale);
+    }
 
     gboolean changed = FALSE;
     RenderJob *retry_job = NULL;
     g_mutex_lock(&page_state->mutex);
     page_state->in_progress = FALSE;
     if (page_state->generation == job->generation &&
-        scales_equal(page_state->wanted_scale, job->scale)) {
+        scales_equal(page_state->wanted_scale, scale)) {
         if (page_surface != NULL) {
             g_clear_pointer(&page_state->surface, cairo_surface_destroy);
             page_state->surface = g_steal_pointer(&page_surface);
-            page_state->surface_scale = job->scale;
+            page_state->surface_scale = scale;
         } else {
-            page_state->failed_scale = job->scale;
+            page_state->failed_scale = scale;
         }
         changed = TRUE;
     } else if (!g_atomic_int_get(&renderer->shutting_down) &&
-        page_state->wanted_scale > 0 &&
-        !renderer_page_settled_locked(page_state, page_state->wanted_scale)) {
+        page_state->wanted_scale.scale > 0 &&
+        !renderer_page_settled_locked(page_state)) {
         /* Its draw skipped the page while this render ran */
         retry_job = renderer_create_job_locked(page_state, job->version,
             job->page);

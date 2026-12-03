@@ -36,6 +36,9 @@ static void on_scroll_end(GtkEventControllerScroll *controller,
                           gpointer user_data);
 static void on_resize(GtkDrawingArea *area, int width, int height,
                       gpointer user_data);
+static void on_view_realize(GtkWidget *view, gpointer user_data);
+static void on_scale_changed(GdkSurface *surface, GParamSpec *pspec,
+                             gpointer user_data);
 static void draw_function(GtkDrawingArea *area, cairo_t *cr, int width,
                           int height, gpointer user_data);
 static void on_search_entry_activate(GtkEntry *entry, gpointer user_data);
@@ -96,6 +99,7 @@ static void window_init(Window *win)
     gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(win->view), draw_function,
         win, NULL);
     g_signal_connect(win->view, "resize", G_CALLBACK(on_resize), win);
+    g_signal_connect(win->view, "realize", G_CALLBACK(on_view_realize), win);
 
     win->statusline = statusline_new(&g_config->statusline);
 
@@ -460,6 +464,26 @@ static void on_resize(GtkDrawingArea *area, int width, int height,
     Window *win = (Window *)user_data;
 
     window_apply(win, viewer_resize(win->viewer, width, height));
+}
+
+static void on_view_realize(GtkWidget *view, gpointer user_data)
+{
+    GdkSurface *surface = gtk_native_get_surface(gtk_widget_get_native(view));
+
+    g_signal_connect_object(surface, "notify::scale",
+        G_CALLBACK(on_scale_changed), user_data, 0);
+    on_scale_changed(surface, NULL, user_data);
+}
+
+static void on_scale_changed(GdkSurface *surface, GParamSpec *pspec,
+    gpointer user_data)
+{
+    UNUSED(pspec);
+
+    Window *win = (Window *)user_data;
+
+    window_apply(win, viewer_set_device_scale(win->viewer,
+        gdk_surface_get_scale(surface)));
 }
 
 static void draw_function(GtkDrawingArea *area, cairo_t *cr, int width,

@@ -49,6 +49,9 @@ void viewport_destroy(Viewport *viewport);
 void viewport_set_view_size(Viewport *viewport, double width, double height);
 ViewportSize viewport_get_view_size(const Viewport *viewport);
 
+void viewport_set_device_scale(Viewport *viewport, double device_scale);
+double viewport_get_device_scale(const Viewport *viewport);
+
 ViewportSize viewport_get_page_size(const Viewport *viewport, int page);
 
 /* The scale `mark` is drawn at */

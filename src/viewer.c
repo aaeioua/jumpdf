@@ -93,6 +93,8 @@ ViewerChanges viewer_show_version(Viewer *viewer, DocumentVersion *version)
 
     part_init(&viewer->part, viewer, version);
     viewport_set_view_size(viewer->part.viewport, view.width, view.height);
+    viewport_set_device_scale(viewer->part.viewport,
+        viewport_get_device_scale(old.viewport));
     settle_marks(viewer);
     search_restore_query(viewer->part.search, search_query(old.search),
         current_mark(viewer)->current_page);
@@ -141,6 +143,13 @@ ViewerChanges viewer_resize(Viewer *viewer, int width, int height)
     }
 
     return VIEWER_FRAME | VIEWER_STATUS;
+}
+
+ViewerChanges viewer_set_device_scale(Viewer *viewer, double device_scale)
+{
+    viewport_set_device_scale(viewer->part.viewport, device_scale);
+
+    return VIEWER_FRAME;
 }
 
 ViewerChanges viewer_search(Viewer *viewer, const char *query)

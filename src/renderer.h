@@ -3,8 +3,12 @@
 #include <cairo.h>
 #include <glib.h>
 
-/* Cairo's image surface limit, in pixels on either side */
-#define RENDERER_MAX_PAGE_PIXELS 32767
+/*
+ * The most device pixels a page image may have on either side: the largest
+ * image cairo paints. Cairo creates images of 32767, but paints nothing
+ * from them.
+ */
+#define RENDERER_MAX_PAGE_PIXELS 32766
 
 struct DocumentVersion;
 struct Search;

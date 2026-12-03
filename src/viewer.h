@@ -82,6 +82,7 @@ ViewerChanges viewer_scroll(Viewer *viewer, const ViewerScroll *scroll);
 void viewer_scroll_begin(Viewer *viewer);
 void viewer_scroll_end(Viewer *viewer);
 ViewerChanges viewer_resize(Viewer *viewer, int width, int height);
+ViewerChanges viewer_set_device_scale(Viewer *viewer, double device_scale);
 ViewerChanges viewer_search(Viewer *viewer, const char *query);
 ViewerChanges viewer_goto(Viewer *viewer, PageTarget target);
 
