@@ -1,459 +1,630 @@
 #include "renderer.h"
-#include "config.h"
-#include "utils.h"
+
+#include <math.h>
+
+#include "document_version.h"
+#include "search.h"
+#include "viewport.h"
 
 #define SCALE_EPSILON 1e-6
+#define PREFETCH_PAGES 1
+#define LINK_NUMBER_FONT_SIZE 12
+
+/* A scale of 0 means none, since real scales are > 0 */
+typedef struct {
+    double scale;
+    double device_scale;
+} RenderScale;
 
 typedef struct {
-    int reset_from;
-    int reset_to;
-    int render_from;
-    int render_to;
-} RenderRequest;
+    GMutex mutex;
+    /* The last render published, at surface_scale; NULL if none */
+    cairo_surface_t *surface;
+    /*
+     * None for a surface taken from another renderer's version of the
+     * document, which is old at every scale
+     */
+    RenderScale surface_scale;
+    /* None while the page is not wanted */
+    RenderScale wanted_scale;
+    RenderScale failed_scale;
+    /* Bumped when the page stops being wanted, to ignore running renders */
+    guint64 generation;
+    gboolean in_progress;
+} RendererPageState;
+
+/* What one draw paints */
+typedef struct {
+    const Viewport *viewport;
+    const ViewerCursor *mark;
+    Search *search;
+    ViewportLayout layout;
+} RendererFrame;
 
 typedef struct {
-    Viewer *viewer;
-    Page *page;
-    unsigned int draw_links_from;
-    unsigned int draw_links_to;
-} RenderPageData;
+    RendererPageState *page_state;
+    DocumentVersion *version;
+    int page;
+    guint64 generation;
+    RenderScale scale;
+} RenderJob;
 
-static void renderer_draw_page(cairo_t *cr, Viewer *viewer, int page_idx, double *base);
-static RenderRequest renderer_generate_request(Renderer *renderer, Viewer *viewer);
-static void renderer_reset_pages(Viewer *viewer, int from, int to);
-static void renderer_queue_page_render(Renderer *renderer, Viewer *viewer, Page* page, unsigned int* const draw_links_from, unsigned int* const draw_links_to);
+struct Renderer {
+    DocumentVersion *version;
+    RendererNotify notify;
+    gpointer notify_data;
+    GThreadPool *render_pool;
+    GMutex pool_mutex;
+    gint shutting_down;
+    /* The idle source that gives the notice or 0 */
+    guint notice_id;
+
+    RendererPageState *page_states;
+    int page_count;
+    /* The pages the last draw wanted; -1 before the first */
+    int last_wanted_from;
+    int last_wanted_to;
+};
+
+static void renderer_want_pages(Renderer *renderer, int wanted_from,
+    int wanted_to, RenderScale scale);
+static RenderScale renderer_page_scale(const Renderer *renderer, int page,
+    RenderScale scale);
+static void renderer_drop_page(RendererPageState *page_state);
+static gboolean renderer_draw_page(Renderer *renderer, cairo_t *cr,
+    const RendererFrame *frame, int page_idx);
+static void draw_page_surface(cairo_t *cr, const ViewportRect *rect,
+    cairo_surface_t *surface, gboolean current);
+static void renderer_draw_highlights(cairo_t *cr, const ViewportRect *rect,
+    double scale, const PageRect *rects, guint n_rects);
+static void renderer_draw_link_numbers(cairo_t *cr, const Viewport *viewport,
+    const GArray *link_numbers);
+static gboolean renderer_request_page(Renderer *renderer, int page_idx);
+static gboolean renderer_page_settled_locked(
+    const RendererPageState *page_state);
+static gboolean renderer_failed_locked(const RendererPageState *page_state);
+static gboolean scales_equal(RenderScale left, RenderScale right);
+static RenderJob *renderer_create_job_locked(RendererPageState *page_state,
+    DocumentVersion *version, int page);
+static void render_job_free(RenderJob *job);
+static void renderer_push_job(Renderer *renderer, RenderJob *job);
 static void render_page_async(gpointer data, gpointer user_data);
-static void renderer_render_page(Renderer *renderer, Viewer *viewer, cairo_t *cr, PopplerPage *page, unsigned int draw_links_from, unsigned int draw_links_to);
-static cairo_surface_t* create_loading_surface(int width, int height);
-static void viewer_translate(Viewer *viewer, cairo_t *cr);
-static void viewer_highlight_search(Viewer *viewer, cairo_t *cr, PopplerPage *page);
-static void viewer_draw_links(Viewer *viewer, cairo_t *cr, unsigned int from, unsigned int to);
+static void draw_loading_page(cairo_t *cr, const ViewportRect *rect,
+    const char *text);
+static void renderer_schedule_notice(Renderer *renderer);
+static gboolean renderer_give_notice(gpointer data);
 
-Renderer *renderer_new(GtkWidget *view)
+Renderer *renderer_new(DocumentVersion *version, RendererNotify notify,
+    gpointer user_data)
 {
     Renderer *renderer = g_new0(Renderer, 1);
-    renderer_init(renderer, view);
+    renderer->version = version;
+    renderer->notify = notify;
+    renderer->notify_data = user_data;
+    g_mutex_init(&renderer->pool_mutex);
+    renderer->last_wanted_from = -1;
+    renderer->last_wanted_to = -1;
+
+    renderer->page_count = document_version_n_pages(version);
+    renderer->page_states = g_new0(RendererPageState, renderer->page_count);
+    for (int i = 0; i < renderer->page_count; i++) {
+        g_mutex_init(&renderer->page_states[i].mutex);
+    }
+
+    GError *error = NULL;
+    renderer->render_pool = g_thread_pool_new(render_page_async, renderer,
+        g_get_num_processors(), TRUE, &error);
+    if (error != NULL) {
+        g_warning("Failed to create render thread pool: %s", error->message);
+        g_error_free(error);
+        renderer->render_pool = NULL;
+    }
 
     return renderer;
 }
 
-void renderer_init(Renderer *renderer, GtkWidget *view)
-{
-    renderer->view = view;
-
-    GError *error = NULL;
-    renderer->render_tp = g_thread_pool_new((GFunc)render_page_async, renderer, g_get_num_processors(), TRUE, &error);
-    if (error != NULL) {
-        g_warning("Failed to create render thread pool: %s", error->message);
-        g_error_free(error);
-    } else {
-        g_mutex_init(&renderer->render_mutex);
-    }
-
-    renderer->last_visible_pages_before = -1;
-    renderer->last_visible_pages_after = -1;
-    renderer->last_scale = NAN;
-    renderer->last_follow_links_mode = FALSE;
-    renderer->last_search_text = NULL;
-}
-
 void renderer_destroy(Renderer *renderer)
 {
-    g_thread_pool_free(renderer->render_tp, FALSE, TRUE);
-    g_mutex_clear(&renderer->render_mutex);
+    if (renderer == NULL) {
+        return;
+    }
 
-    g_free(renderer->last_search_text);
+    g_mutex_lock(&renderer->pool_mutex);
+    g_atomic_int_set(&renderer->shutting_down, 1);
+    GThreadPool *render_pool = renderer->render_pool;
+    renderer->render_pool = NULL;
+    g_mutex_unlock(&renderer->pool_mutex);
+
+    if (render_pool != NULL) {
+        g_thread_pool_free(render_pool, FALSE, TRUE);
+    }
+
+    if (renderer->notice_id != 0) {
+        g_source_remove(renderer->notice_id);
+        renderer->notice_id = 0;
+    }
+
+    for (int i = 0; i < renderer->page_count; i++) {
+        RendererPageState *page_state = &renderer->page_states[i];
+        g_clear_pointer(&page_state->surface, cairo_surface_destroy);
+        g_mutex_clear(&page_state->mutex);
+    }
+    g_free(renderer->page_states);
+
+    g_mutex_clear(&renderer->pool_mutex);
+    g_free(renderer);
 }
 
-void renderer_draw(cairo_t *cr, Viewer *viewer)
+void renderer_take_surfaces(Renderer *to, Renderer *from)
 {
-    if (viewer->cursor->dark_mode) {
+    const int last = MIN(from->last_wanted_to, to->page_count - 1);
+
+    g_assert(to->last_wanted_from == -1);
+
+    if (from->last_wanted_from == -1 || from->last_wanted_from > last) {
+        return;
+    }
+
+    for (int i = from->last_wanted_from; i <= last; i++) {
+        RendererPageState *from_state = &from->page_states[i];
+        RendererPageState *to_state = &to->page_states[i];
+
+        g_mutex_lock(&from_state->mutex);
+        cairo_surface_t *surface = g_steal_pointer(&from_state->surface);
+        from_state->surface_scale = (RenderScale){0};
+        g_mutex_unlock(&from_state->mutex);
+
+        g_mutex_lock(&to_state->mutex);
+        to_state->surface = surface;
+        to_state->surface_scale = (RenderScale){0};
+        g_mutex_unlock(&to_state->mutex);
+    }
+
+    /* So `to`'s first draw drops the taken pages it doesn't want */
+    to->last_wanted_from = from->last_wanted_from;
+    to->last_wanted_to = last;
+}
+
+gboolean renderer_draw(Renderer *renderer, cairo_t *cr,
+    const Viewport *viewport, const ViewerCursor *mark, Search *search,
+    const GArray *link_numbers)
+{
+    const RendererFrame frame = {
+        .viewport = viewport,
+        .mark = mark,
+        .search = search,
+        .layout = viewport_layout(viewport, mark),
+    };
+    const ViewportLayout layout = frame.layout;
+    const int wanted_from = MAX(0, layout.from - PREFETCH_PAGES);
+    const int wanted_to = MIN(renderer->page_count - 1,
+        layout.to + PREFETCH_PAGES);
+    const RenderScale scale = {
+        .scale = layout.scale,
+        .device_scale = viewport_get_device_scale(viewport),
+    };
+    gboolean settled = TRUE;
+
+    renderer_want_pages(renderer, wanted_from, wanted_to, scale);
+
+    if (mark->dark_mode) {
         cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
         cairo_paint(cr);
     }
 
-    viewer_translate(viewer, cr);
-
-    double base = 0;
-    int from, to;
-    viewer_cursor_get_visible_pages(viewer->cursor, &from, &to);
-    for (int i = from; i <= to; i++) {
-        renderer_draw_page(cr, viewer, i, &base);
+    for (int i = layout.from; i <= layout.to; i++) {
+        settled &= renderer_draw_page(renderer, cr, &frame, i);
     }
 
-    if (viewer->cursor->dark_mode) {
+    if (link_numbers != NULL) {
+        renderer_draw_link_numbers(cr, viewport, link_numbers);
+    }
+
+    if (mark->dark_mode) {
         cairo_set_operator(cr, CAIRO_OPERATOR_DIFFERENCE);
         cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
         cairo_paint(cr);
     }
+
+    for (int i = layout.from; i <= layout.to; i++) {
+        settled &= renderer_request_page(renderer, i);
+    }
+    for (int i = layout.to + 1; i <= wanted_to; i++) {
+        settled &= renderer_request_page(renderer, i);
+    }
+    for (int i = layout.from - 1; i >= wanted_from; i--) {
+        settled &= renderer_request_page(renderer, i);
+    }
+
+    return settled;
 }
 
-void renderer_render_visible_pages(Renderer *renderer, Viewer *viewer)
+/*
+ * Drops the pages the last draw wanted that this one doesn't, and makes
+ * each page in [wanted_from, wanted_to] want `scale`
+ */
+static void renderer_want_pages(Renderer *renderer, int wanted_from,
+    int wanted_to, RenderScale scale)
 {
-    RenderRequest request = renderer_generate_request(renderer, viewer);
+    if (renderer->last_wanted_from >= 0) {
+        for (int i = renderer->last_wanted_from;
+             i <= renderer->last_wanted_to; i++) {
+            if (i < wanted_from || i > wanted_to) {
+                renderer_drop_page(&renderer->page_states[i]);
+            }
+        }
+    }
+    renderer->last_wanted_from = wanted_from;
+    renderer->last_wanted_to = wanted_to;
 
-    renderer_reset_pages(viewer, request.reset_from, request.reset_to);
-    renderer_render_pages(renderer, viewer, request.render_from, request.render_to);
+    for (int i = wanted_from; i <= wanted_to; i++) {
+        RendererPageState *page_state = &renderer->page_states[i];
+        const RenderScale page_scale = renderer_page_scale(renderer, i, scale);
+        g_mutex_lock(&page_state->mutex);
+        page_state->wanted_scale = page_scale;
+        g_mutex_unlock(&page_state->mutex);
+    }
 }
 
-void renderer_render_pages(Renderer *renderer, Viewer *viewer, int from, int to)
+/*
+ * `scale` with the device scale lowered where the page would pass
+ * RENDERER_MAX_PAGE_PIXELS at it, but not below 1.
+ */
+static RenderScale renderer_page_scale(const Renderer *renderer, int page,
+    RenderScale scale)
 {
-    unsigned int draw_links_from = 0;
-    unsigned int draw_links_to = 0;
+    double width, height;
+    document_version_page_size(renderer->version, page, &width, &height);
+    const double largest_side = scale.scale * MAX(width, height);
 
-    if (from < 0 || to < 0) {
-        return;
+    if (largest_side * scale.device_scale > RENDERER_MAX_PAGE_PIXELS) {
+        scale.device_scale = MIN(scale.device_scale,
+            MAX(1.0, RENDERER_MAX_PAGE_PIXELS / largest_side));
     }
 
-    if (viewer->links->follow_links_mode) {
-        viewer_links_clear_links(viewer->links);
-    }
-
-    for (int i = from; i <= to; i++) {
-        renderer_queue_page_render(renderer, viewer, viewer->info->pages[i], &draw_links_from, &draw_links_to);
-    }
+    return scale;
 }
 
-static void renderer_draw_page(cairo_t *cr, Viewer *viewer, int page_idx, double *base)
+static void renderer_drop_page(RendererPageState *page_state)
 {
-    Page *page = viewer->info->pages[page_idx];
-    cairo_surface_t *surface = NULL;
-    bool is_surface_temporary = FALSE;
+    g_mutex_lock(&page_state->mutex);
+    page_state->generation++;
+    page_state->wanted_scale = (RenderScale){0};
+    page_state->failed_scale = (RenderScale){0};
+    g_clear_pointer(&page_state->surface, cairo_surface_destroy);
+    page_state->surface_scale = (RenderScale){0};
+    g_mutex_unlock(&page_state->mutex);
+}
 
-    double page_width, page_height;
-    poppler_page_get_size(page->poppler_page, &page_width, &page_height);
-    page_width *= viewer->cursor->scale;
-    page_height *= viewer->cursor->scale;
-    double center_offset = round((viewer->info->max_page_width * viewer->cursor->scale - page_width) / 2.0);
+/* Paints the page and returns whether it was settled when painted */
+static gboolean renderer_draw_page(Renderer *renderer, cairo_t *cr,
+    const RendererFrame *frame, int page_idx)
+{
+    const ViewportLayout *layout = &frame->layout;
+    const ViewportRect rect = viewport_layout_page_rect(frame->viewport,
+        layout, page_idx);
 
-    gboolean is_page_unlocked = g_mutex_trylock(&page->render_mutex);
-    if (is_page_unlocked && page->render_status == PAGE_RENDERED) {
-        g_assert(page->surface != NULL);
-        surface = page->surface;
-    } else {
-        surface = create_loading_surface(page_width, page_height);
-        is_surface_temporary = TRUE;
+    const PageRect *matches;
+    guint n_matches;
+    const gboolean scanned = search_page_matches(frame->search, page_idx,
+        &matches, &n_matches);
+
+    RendererPageState *page_state = &renderer->page_states[page_idx];
+    g_mutex_lock(&page_state->mutex);
+    const gboolean has_surface = page_state->surface != NULL;
+    const gboolean failed = renderer_failed_locked(page_state);
+    const gboolean settled = renderer_page_settled_locked(page_state);
+    if (has_surface) {
+        draw_page_surface(cr, &rect, page_state->surface,
+            scales_equal(page_state->surface_scale,
+                page_state->wanted_scale));
     }
-    if (is_page_unlocked) {
-        g_mutex_unlock(&page->render_mutex);
+    g_mutex_unlock(&page_state->mutex);
+
+    if (!has_surface) {
+        draw_loading_page(cr, &rect, failed ? "Can't render" : "Loading...");
+    } else if (scanned) {
+        renderer_draw_highlights(cr, &rect, layout->scale, matches,
+            n_matches);
     }
 
-    cairo_set_source_surface(cr, surface, center_offset, *base);
-
-    if (page_idx > 0) {
+    if (page_idx > 0 && !frame->mark->slide_mode) {
         /* Draw page separator */
         cairo_save(cr);
         cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
         cairo_set_line_width(cr, 1.0);
-        cairo_move_to(cr, center_offset, *base);
-        cairo_rel_line_to(cr, page_width, 0);
+        cairo_move_to(cr, rect.x, rect.y);
+        cairo_rel_line_to(cr, rect.width, 0);
         cairo_stroke(cr);
         cairo_restore(cr);
     }
 
-    cairo_paint(cr);
-
-    if (is_surface_temporary && surface != NULL) {
-        cairo_surface_destroy(surface);
-    }
-
-    *base += page_height;
+    return settled;
 }
 
-static RenderRequest renderer_generate_request(Renderer *renderer, Viewer *viewer)
+/*
+ * A `current` surface was rendered at the scale its page wants; any other is
+ * scaled to fill `rect`
+ */
+static void draw_page_surface(cairo_t *cr, const ViewportRect *rect,
+    cairo_surface_t *surface, gboolean current)
 {
-    RenderRequest request = {
-        .reset_from = -1,
-        .reset_to = -1,
-        .render_from = -1,
-        .render_to = -1
-    };
-
-    int visible_pages_before, visible_pages_after;
-    viewer_cursor_get_visible_pages(viewer->cursor, &visible_pages_before, &visible_pages_after);
-
-    const bool visible_pages_invariant = visible_pages_before == renderer->last_visible_pages_before && visible_pages_after == renderer->last_visible_pages_after;
-    const bool scale_invariant = fabs(viewer->cursor->scale - renderer->last_scale) < SCALE_EPSILON;
-    const bool follow_links_mode_invariant = viewer->links->follow_links_mode == renderer->last_follow_links_mode;
-    const bool search_text_invariant = g_strcmp0(viewer->search->search_text, renderer->last_search_text) == 0;
-
-    const bool needs_rerender = !visible_pages_invariant || !scale_invariant || !follow_links_mode_invariant || !search_text_invariant;
-
-    if (needs_rerender) {
-        const bool visible_pages_subset_of_last =
-            scale_invariant &&
-            (renderer->last_visible_pages_before < visible_pages_before &&
-            visible_pages_after < renderer->last_visible_pages_after);
-        const bool scrolling_down =
-            scale_invariant &&
-            !visible_pages_subset_of_last &&
-            renderer->last_visible_pages_before < visible_pages_before &&
-            visible_pages_before <= renderer->last_visible_pages_after;
-        const bool scrolling_up =
-            scale_invariant &&
-            !visible_pages_subset_of_last &&
-            renderer->last_visible_pages_before <= visible_pages_after &&
-            visible_pages_after < renderer->last_visible_pages_after;
-        g_assert(!(scrolling_down && scrolling_up));
-        
-        if (scrolling_down) {
-            request.reset_from = renderer->last_visible_pages_before;
-            request.reset_to = visible_pages_before - 1;
-            request.render_from = renderer->last_visible_pages_after + 1;
-            request.render_to = visible_pages_after;
-        } else if (scrolling_up) {
-            request.reset_from = visible_pages_after + 1;
-            request.reset_to = renderer->last_visible_pages_after;
-            request.render_from = visible_pages_before;
-            request.render_to = renderer->last_visible_pages_before - 1;
-        } else {
-            request.reset_from = renderer->last_visible_pages_before;
-            request.reset_to = renderer->last_visible_pages_after;
-            request.render_from = visible_pages_before;
-            request.render_to = visible_pages_after;
-        }
-
-        renderer->last_visible_pages_before = visible_pages_before;
-        renderer->last_visible_pages_after = visible_pages_after;
-        renderer->last_scale = viewer->cursor->scale;
-        renderer->last_follow_links_mode = viewer->links->follow_links_mode;
-        g_free(renderer->last_search_text);
-        renderer->last_search_text = g_strdup(viewer->search->search_text);
-    }
-
-    return request;
-}
-
-static void renderer_reset_pages(Viewer *viewer, int from, int to)
-{
-    if (from < 0 || to < 0) {
+    if (current) {
+        cairo_set_source_surface(cr, surface, rect->x, rect->y);
+        cairo_paint(cr);
         return;
     }
 
-    for (int i = from; i <= to; i++) {
-        Page *page = viewer->info->pages[i];
+    double device_x, device_y;
+    cairo_surface_get_device_scale(surface, &device_x, &device_y);
+    const double width = cairo_image_surface_get_width(surface) / device_x;
+    const double height = cairo_image_surface_get_height(surface) / device_y;
 
-        if (g_mutex_trylock(&page->render_mutex)) {
-            page_reset_render(page);
-            g_mutex_unlock(&page->render_mutex);
-        } else {
-            g_atomic_int_set(&page->reset_pending, 1);
-        }
-    }
+    cairo_save(cr);
+    cairo_rectangle(cr, rect->x, rect->y, rect->width, rect->height);
+    cairo_clip(cr);
+    cairo_translate(cr, rect->x, rect->y);
+    cairo_scale(cr, rect->width / width, rect->height / height);
+    cairo_set_source_surface(cr, surface, 0, 0);
+    cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
+    cairo_paint(cr);
+    cairo_restore(cr);
 }
 
-static void renderer_queue_page_render(Renderer *renderer, Viewer *viewer, Page* page, unsigned int* const draw_links_from, unsigned int* const draw_links_to)
+static void renderer_draw_highlights(cairo_t *cr, const ViewportRect *rect,
+    double scale, const PageRect *rects, guint n_rects)
 {
-    g_mutex_lock(&page->render_mutex);
-    if (page->render_status == PAGE_NOT_RENDERED) {
-        g_mutex_unlock(&page->render_mutex);
+    if (n_rects == 0) {
+        return;
+    }
 
-        if (viewer->links->follow_links_mode) {
-            PopplerPage* poppler_page = page->poppler_page;
-            *draw_links_from = *draw_links_to;
-            *draw_links_to = *draw_links_from + viewer_links_get_links(viewer->links, poppler_page);
-            g_assert(*draw_links_from <= *draw_links_to);
-            g_assert(*draw_links_to == viewer->links->visible_links->len);
-        }
+    cairo_save(cr);
+    cairo_set_source_rgba(cr, 0.0, 1.0, 0.0, 0.5);
+    for (guint i = 0; i < n_rects; i++) {
+        const PageRect *r = &rects[i];
+        cairo_rectangle(cr, rect->x + r->x1 * scale, rect->y + r->y1 * scale,
+            (r->x2 - r->x1) * scale, (r->y2 - r->y1) * scale);
+        cairo_fill(cr);
+    }
+    cairo_restore(cr);
+}
 
-        RenderPageData* data = g_new0(RenderPageData, 1);
-        data->viewer = viewer;
-        data->page = page;
-        data->draw_links_from = *draw_links_from;
-        data->draw_links_to = *draw_links_to;
+static void renderer_draw_link_numbers(cairo_t *cr, const Viewport *viewport,
+    const GArray *link_numbers)
+{
+    const ViewportSize view = viewport_get_view_size(viewport);
 
-        GError *error = NULL;
-        g_thread_pool_push(renderer->render_tp, data, &error);
-        if (error != NULL) {
-            g_warning("Failed to push render task to thread pool: %s", error->message);
-            g_error_free(error);
-            g_free(data);
-        }
-    } else {
-        g_mutex_unlock(&page->render_mutex);
+    cairo_save(cr);
+    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL,
+        CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, LINK_NUMBER_FONT_SIZE);
+    cairo_set_line_width(cr, 2.0);
+
+    for (guint i = 0; i < link_numbers->len; i++) {
+        const RendererLinkNumber *label = &g_array_index(link_numbers,
+            RendererLinkNumber, i);
+        char text[16];
+        cairo_text_extents_t extents;
+
+        g_snprintf(text, sizeof(text), "%u", label->number);
+        cairo_text_extents(cr, text, &extents);
+
+        double x = MIN(label->x, view.width - extents.width);
+        double y = MIN(label->y, view.height - extents.height);
+        x = MAX(x, 0);
+        y = MAX(y, 0);
+
+        cairo_move_to(cr, x - extents.x_bearing, y - extents.y_bearing);
+        cairo_text_path(cr, text);
+        cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
+        cairo_stroke_preserve(cr);
+        cairo_set_source_rgb(cr, 1.0, 0.0, 0.0);
+        cairo_fill(cr);
+    }
+
+    cairo_restore(cr);
+}
+
+/*
+ * Requests a render of a wanted page that needs one and returns whether
+ * the page was settled
+ */
+static gboolean renderer_request_page(Renderer *renderer, int page_idx)
+{
+    RendererPageState *page_state = &renderer->page_states[page_idx];
+    RenderJob *job = NULL;
+
+    g_mutex_lock(&page_state->mutex);
+    const gboolean settled = renderer_page_settled_locked(page_state);
+    if (!settled && !page_state->in_progress) {
+        job = renderer_create_job_locked(page_state, renderer->version,
+            page_idx);
+    }
+    g_mutex_unlock(&page_state->mutex);
+
+    if (job != NULL) {
+        renderer_push_job(renderer, job);
+    }
+
+    return settled;
+}
+
+/*
+ * Rendered at the scale it wants, or failed at it: no render at that scale
+ * is needed
+ */
+static gboolean renderer_page_settled_locked(
+    const RendererPageState *page_state)
+{
+    return (page_state->surface != NULL &&
+        scales_equal(page_state->surface_scale, page_state->wanted_scale)) ||
+        renderer_failed_locked(page_state);
+}
+
+/* Failed at the scale it wants */
+static gboolean renderer_failed_locked(const RendererPageState *page_state)
+{
+    return page_state->failed_scale.scale > 0 &&
+        scales_equal(page_state->failed_scale, page_state->wanted_scale);
+}
+
+static gboolean scales_equal(RenderScale left, RenderScale right)
+{
+    return fabs(left.scale - right.scale) < SCALE_EPSILON &&
+        fabs(left.device_scale - right.device_scale) < SCALE_EPSILON;
+}
+
+/* A render of the page at the scale it wants; marks the render running */
+static RenderJob *renderer_create_job_locked(RendererPageState *page_state,
+    DocumentVersion *version, int page)
+{
+    RenderJob *job = g_new0(RenderJob, 1);
+
+    job->page_state = page_state;
+    job->version = version;
+    job->page = page;
+    job->generation = page_state->generation;
+    job->scale = page_state->wanted_scale;
+    page_state->in_progress = TRUE;
+
+    return job;
+}
+
+static void renderer_push_job(Renderer *renderer, RenderJob *job)
+{
+    gboolean run_inline = FALSE;
+    GError *error = NULL;
+
+    g_mutex_lock(&renderer->pool_mutex);
+    if (g_atomic_int_get(&renderer->shutting_down)) {
+        g_mutex_unlock(&renderer->pool_mutex);
+        g_mutex_lock(&job->page_state->mutex);
+        job->page_state->in_progress = FALSE;
+        g_mutex_unlock(&job->page_state->mutex);
+        render_job_free(job);
+        return;
+    }
+
+    if (renderer->render_pool == NULL) {
+        run_inline = TRUE;
+    } else if (!g_thread_pool_push(renderer->render_pool, job, &error)) {
+        g_warning("Failed to push render task to thread pool: %s",
+            error != NULL ? error->message : "unknown error");
+        g_clear_error(&error);
+        run_inline = TRUE;
+    }
+    g_mutex_unlock(&renderer->pool_mutex);
+
+    if (run_inline) {
+        render_page_async(job, renderer);
     }
 }
 
 static void render_page_async(gpointer data, gpointer user_data)
 {
-    RenderPageData *render_page_data = (RenderPageData *)data;
-    Viewer *viewer = render_page_data->viewer;
-    Page *page = render_page_data->page;
-    unsigned int draw_links_from = render_page_data->draw_links_from;
-    unsigned int draw_links_to = render_page_data->draw_links_to;
-    Renderer *renderer = (Renderer *)user_data;
-    GtkWidget *view = renderer->view;
+    RenderJob *job = data;
+    Renderer *renderer = user_data;
+    RendererPageState *page_state = job->page_state;
 
-    double width, height;
-    poppler_page_get_size(page->poppler_page, &width, &height);
-
-    const double scale = viewer->cursor->scale;
-    const int scaled_width = (int)(scale * width);
-    const int scaled_height = (int)(scale * height);
-
-    cairo_surface_t *page_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, scaled_width, scaled_height);
-    cairo_t *cr = cairo_create(page_surface);
-
-    cairo_scale(cr, scale, scale);
-
-    g_mutex_lock(&page->render_mutex);
-
-    page->render_status = PAGE_RENDERING;
-    renderer_render_page(renderer, viewer, cr, page->poppler_page, draw_links_from, draw_links_to);
-
-    if (page->surface != NULL) {
-        cairo_surface_destroy(page->surface);
-    }
-    page->surface = page_surface;
-    page->render_status = PAGE_RENDERED;
-
-    if (g_atomic_int_get(&page->reset_pending)) {
-        page_reset_render(page);
-        g_atomic_int_set(&page->reset_pending, 0);
+    const RenderScale scale = job->scale;
+    cairo_surface_t *page_surface = document_version_render(job->version,
+        job->page, scale.scale * scale.device_scale);
+    if (page_surface != NULL) {
+        cairo_surface_set_device_scale(page_surface, scale.device_scale,
+            scale.device_scale);
     }
 
-    g_mutex_unlock(&page->render_mutex);
+    gboolean changed = FALSE;
+    RenderJob *retry_job = NULL;
+    g_mutex_lock(&page_state->mutex);
+    page_state->in_progress = FALSE;
+    if (page_state->generation == job->generation &&
+        scales_equal(page_state->wanted_scale, scale)) {
+        if (page_surface != NULL) {
+            g_clear_pointer(&page_state->surface, cairo_surface_destroy);
+            page_state->surface = g_steal_pointer(&page_surface);
+            page_state->surface_scale = scale;
+        } else {
+            page_state->failed_scale = scale;
+        }
+        changed = TRUE;
+    } else if (!g_atomic_int_get(&renderer->shutting_down) &&
+        page_state->wanted_scale.scale > 0 &&
+        !renderer_page_settled_locked(page_state)) {
+        /* Its draw skipped the page while this render ran */
+        retry_job = renderer_create_job_locked(page_state, job->version,
+            job->page);
+    }
+    g_mutex_unlock(&page_state->mutex);
 
-    g_idle_add_once((GSourceOnceFunc)gtk_widget_queue_draw, view);
+    if (page_surface != NULL) {
+        cairo_surface_destroy(page_surface);
+    }
+    if (changed) {
+        renderer_schedule_notice(renderer);
+    }
 
-    cairo_destroy(cr);
-    g_free(render_page_data);
+    render_job_free(job);
+
+    if (retry_job != NULL) {
+        renderer_push_job(renderer, retry_job);
+    }
 }
 
-static void renderer_render_page(Renderer *renderer, Viewer *viewer, cairo_t *cr, PopplerPage *page, unsigned int draw_links_from, unsigned int draw_links_to)
+static void render_job_free(RenderJob *job)
 {
-    double width, height;
-    poppler_page_get_size(page, &width, &height);
-
-    // Clear to white background (for PDFs with missing background)
-    cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-    cairo_rectangle(cr, 0, 0, width, height);
-    cairo_fill(cr);
-
-    /* poppler_page_render is not thread-safe
-    * https://gitlab.freedesktop.org/poppler/poppler/-/issues/1503
-    */
-    g_mutex_lock(&renderer->render_mutex);
-    poppler_page_render(page, cr);
-    g_mutex_unlock(&renderer->render_mutex);
-
-    viewer_highlight_search(viewer, cr, page);
-    viewer_draw_links(viewer, cr, draw_links_from, draw_links_to);
+    g_free(job);
 }
 
-static cairo_surface_t* create_loading_surface(int width, int height)
+/*
+ * Called wherever a render ends. Adds the idle source that gives the
+ * notice, unless one is pending already.
+ */
+static void renderer_schedule_notice(Renderer *renderer)
 {
-    cairo_surface_t *loading_surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-    cairo_t *cr = cairo_create(loading_surface);
+    g_mutex_lock(&renderer->pool_mutex);
+    if (!g_atomic_int_get(&renderer->shutting_down) &&
+        renderer->notice_id == 0) {
+        renderer->notice_id = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE,
+            renderer_give_notice, renderer, NULL);
+    }
+    g_mutex_unlock(&renderer->pool_mutex);
+}
 
+static gboolean renderer_give_notice(gpointer data)
+{
+    Renderer *renderer = data;
+
+    g_mutex_lock(&renderer->pool_mutex);
+    renderer->notice_id = 0;
+    g_mutex_unlock(&renderer->pool_mutex);
+
+    if (renderer->notify != NULL) {
+        renderer->notify(renderer->notify_data);
+    }
+
+    return G_SOURCE_REMOVE;
+}
+
+static void draw_loading_page(cairo_t *cr, const ViewportRect *rect,
+    const char *text)
+{
+    cairo_save(cr);
+    cairo_rectangle(cr, rect->x, rect->y, rect->width, rect->height);
+    cairo_clip(cr);
     cairo_set_source_rgb(cr, 1, 1, 1);
     cairo_paint(cr);
+
     cairo_set_source_rgb(cr, 0, 0, 0);
-    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL,
+        CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(cr, 32);
 
     cairo_text_extents_t extents;
-    cairo_text_extents(cr, "Loading...", &extents);
-    double x = (width - extents.width) / 2 - extents.x_bearing;
-    double y = (height - extents.height) / 2 - extents.y_bearing;
-
-    cairo_move_to(cr, x, y);
-    cairo_show_text(cr, "Loading...");
-
-    cairo_destroy(cr);
-
-    return loading_surface;
-}
-
-static void viewer_translate(Viewer *viewer, cairo_t *cr)
-{
-    if (viewer->cursor->center_mode) {
-        viewer_cursor_center(viewer->cursor);
-    }
-
-    const double x_offset = viewer->cursor->x_offset;
-    const double y_offset = viewer->cursor->y_offset;
-    const double scale = viewer->cursor->scale;
-    const double page_width = viewer->info->max_page_width;
-    const double page_height = viewer->info->max_page_height;
-    const double view_width = viewer->info->view_width;
-    const double view_height = viewer->info->view_height;
-
-    int visible_from, visible_to;
-    viewer_cursor_get_visible_pages(viewer->cursor, &visible_from, &visible_to);
-    const int page_offset_idx = viewer->cursor->current_page - visible_from;
-    g_assert(page_offset_idx >= 0 && page_offset_idx <= visible_to - visible_from);
-
-    const double page_center_x = scale * (page_width / 2.0);
-    const double page_center_y = scale * (page_height / 2.0);
-    const double view_center_x = view_width / 2.0;
-    const double view_center_y = view_height / 2.0;
-
-    const double x_center_translate = view_center_x - page_center_x;
-    const double x_offset_translate = (x_offset / g_config->steps) * page_width;
-    const double x_translate = round(x_center_translate + x_offset_translate);
-
-    const double y_page_translate = -page_offset_idx * page_height * scale;
-    const double y_center_translate = view_center_y - page_center_y;
-    const double y_offset_translate = -(y_offset / g_config->steps) * page_height * scale;
-    const double y_translate = round(y_page_translate + y_center_translate + y_offset_translate);
-
-    cairo_translate(cr, x_translate, y_translate);
-}
-
-static void viewer_highlight_search(Viewer *viewer, cairo_t *cr, PopplerPage *page)
-{
-    PopplerRectangle *highlight_rect;
-    double highlight_rect_x, highlight_rect_y, highlight_rect_width,
-        highlight_rect_height;
-    GList *matches;
-
-    if (!viewer->search->search_text) {
-        return;
-    }
-
-    matches = poppler_page_find_text(page, viewer->search->search_text);
-    for (GList *elem = matches; elem; elem = elem->next) {
-        highlight_rect = elem->data;
-        highlight_rect_x = highlight_rect->x1;
-        highlight_rect_y = viewer->info->max_page_height - highlight_rect->y1;
-        highlight_rect_width = highlight_rect->x2 - highlight_rect->x1;
-        highlight_rect_height = highlight_rect->y1 - highlight_rect->y2;
-
-        cairo_set_source_rgba(cr, 0.0, 1.0, 0.0, 0.5);
-        cairo_rectangle(cr, highlight_rect_x, highlight_rect_y, highlight_rect_width,
-            highlight_rect_height);
-        cairo_fill(cr);
-    }
-
-    g_list_free_full(matches, (GDestroyNotify)poppler_rectangle_free);
-}
-
-static void viewer_draw_links(Viewer *viewer, cairo_t *cr, unsigned int from, unsigned int to)
-{
-    PopplerLinkMapping *link_mapping = NULL;
-    char *link_text = NULL;
-
-    g_assert(to <= viewer->links->visible_links->len);
-    if (!viewer->links->follow_links_mode) {
-        return;
-    }
-
-    for (unsigned int i = from; i < to; i++) {
-        link_mapping = g_ptr_array_index(viewer->links->visible_links, i);
-        link_text = g_strdup_printf("%d", i + 1);
-
-        // Outline
-        cairo_move_to(cr, link_mapping->area.x1, viewer->info->max_page_height - link_mapping->area.y1);
-        cairo_text_path(cr, link_text);
-        cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
-        cairo_set_line_width(cr, 2.0);
-        cairo_stroke_preserve(cr);
-
-        // Actual text
-        cairo_set_source_rgb(cr, 1.0, 0.0, 0.0);
-        cairo_fill(cr);
-
-        g_free(link_text);
-    }
+    cairo_text_extents(cr, text, &extents);
+    cairo_move_to(cr,
+        rect->x + (rect->width - extents.width) / 2 - extents.x_bearing,
+        rect->y + (rect->height - extents.height) / 2 - extents.y_bearing);
+    cairo_show_text(cr, text);
+    cairo_restore(cr);
 }

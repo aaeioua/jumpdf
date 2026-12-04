@@ -14,7 +14,13 @@
   
   <description>
     <p>
-      A common frustration when reading is the need to manually scroll back and forth between distant locations and references. With jumpdf, one can instead mark locations and jump between them. Unlike marks in similar PDF viewers like sioyek and zathura, however, marks in jumpdf move with the viewer instead of being a static record of some location, thus avoiding the need to manually reset them. In addition, marks are organized into groups, which can be switched between. Besides serving as an organizational tool to help with differentiating sets of related marks, groups can also be opened in separate windows.
+      jumpdf is a keyboard-focused PDF viewer for documents you read out of order, such as a textbook where a proof cites lemmas and definitions from earlier chapters. jumpdf keeps each place you're reading as a mark, and you switch between marks instead of scrolling back to find your place.
+    </p>
+    <p>
+      The window always shows one mark, and scrolling, zooming or following a link moves it. When you switch to another mark, the one you leave stays where you were, so switching back returns to the line you had reached. Marks in other PDF viewers like sioyek and zathura are saved positions that stay where they were set until you set them again.
+    </p>
+    <p>
+      There are 9 groups of 9 marks, saved for each document between sessions. A group can be opened in its own window to keep a proof and a lemma it cites on screen together.
     </p>
     <p>
       Please see the linked GitHub page for more information, including usage, keybindings and configuration.
@@ -30,13 +36,17 @@
       <caption>Dark mode</caption>
       <image>https://github.com/aaeioua/jumpdf/blob/4046c896f85becdb623465b72df0e8e899ba17c9/data/screenshots/jumpdf-dark.png?raw=true</image>
     </screenshot>
-    <screenshot>
-      <caption>Help menu</caption>
-      <image>https://github.com/aaeioua/jumpdf/blob/4046c896f85becdb623465b72df0e8e899ba17c9/data/screenshots/jumpdf-help.png?raw=true</image>
-    </screenshot>
   </screenshots>
 
   <releases>
+    <release version="1.3.0" date="2026-12-04">
+      <description>
+        <p>Slide mode, toggled with S, shows one whole page at a time, and every key, wheel notch or swipe turns the page. gw followed by a group number opens that group in a new window.</p>
+        <p>Keybindings can be changed in config.toml, and the help dialog lists the ones in effect. R reloads the document. With the new auto_reload setting, jumpdf reloads it whenever the file changes. In the Flatpak, a file reloads by itself only if jumpdf has access to its folder.</p>
+        <p>Search runs in the background. The status line shows the number of matches, a search with a capital letter matches case, and a match can span a line break. Rendering supports HiDPI, zooming shows old pages scaled, and the window size is remembered.</p>
+        <p>The h and l keys no longer scroll the wrong way, and the table of contents no longer shows page numbers one too high.</p>
+      </description>
+    </release>
     <release version="1.2.1" date="2026-08-22">
       <description>
         <p>Fix database getting deleted on rare race condition.</p>
@@ -75,7 +85,7 @@
     </release>
     <release version="1.0.2" date="2024-09-02">
       <description>
-        <p>Fix crash when overwritng the same mark as the current mark</p>
+        <p>Fix crash when overwriting the same mark as the current mark</p>
       </description>
     </release>
     <release version="1.0.1" date="2024-09-02">

@@ -1,11 +1,56 @@
 [Settings]
-file_chooser_initial_folder_path = "~/Documents"
-steps = 15
-min_scale = 0.3
-scale_step = 0.1
+# file_chooser_initial_folder_path = "~/Documents"
+# steps = 15
+# default_scale = 1.0
+# min_scale = 0.3
+# scale_step = 0.1
+# auto_reload = false
 
-# Possible components: ["Page", "Center mode", "Scale", "Mark selection"]
-statusline_separator = " | "
-statusline_left = ["Page"]
-statusline_middle = []
-statusline_right = ["Center mode", "Scale", "Mark selection"]
+# statusline_separator = " | "
+# statusline_left = ["Page", "Search", "Pending keys"]
+# statusline_middle = []
+# statusline_right = ["Center mode", "Slide mode", "Scale", "Mark selection"]
+
+[Keybindings]
+# move_down = ["j", "<Down>"]
+# move_up = ["k", "<Up>"]
+# move_left = ["h", "<Left>"]
+# move_right = ["l", "<Right>"]
+# half_page_down = ["d", "<PgDn>"]
+# half_page_up = ["u", "<PgUp>"]
+# zoom_in = ["+"]
+# zoom_out = ["-"]
+# search_next = ["n"]
+# search_previous = ["N"]
+# reset_zoom = ["0"]
+# toggle_center_mode = ["c"]
+# toggle_slide_mode = ["S"]
+# toggle_dark_mode = ["b"]
+# fit_width = ["s"]
+# fit_height = ["a"]
+# first_page = ["gg", "<Home>"]
+# last_page = ["G", "<End>"]
+# goto_page = ["<number>G"]
+# follow_link = ["f<number><Enter>"]
+# switch_mark = ["m<1-9>"]
+# previous_mark = ["mn"]
+# clear_mark = ["mc<1-9>"]
+# swap_mark = ["ms<1-9>"]
+# overwrite_mark = ["mo<1-9>"]
+# switch_group = ["g<1-9>"]
+# previous_group = ["gn"]
+# swap_group = ["gs<1-9>"]
+# overwrite_group = ["go<1-9>"]
+# open_group_window = ["gw<1-9>"]
+# repeat = ["."]
+# repeat_jump = [","]
+# show_search = ["/"]
+# open_file = ["o"]
+# reload = ["R"]
+# toggle_outline = ["<Tab>"]
+# outline_next = ["j"]
+# outline_previous = ["k"]
+# outline_focus_filter = ["/"]
+# outline_activate = ["<Enter>"]
+# toggle_fullscreen = ["<F11>"]
+# show_help = ["?"]

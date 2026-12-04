@@ -21,9 +21,17 @@ Jumpdf is a keyboard-focused PDF viewer for documents where one needs to jump be
 
 ## Motivation
 
-A common frustration when reading is the need to manually scroll back and forth between distant locations and references. With jumpdf, one can instead mark locations and jump between them. Unlike marks in similar PDF viewers like [sioyek](https://sioyek.info/) and [zathura](https://pwmt.org/projects/zathura/), however, marks in jumpdf move with the viewer instead of being a static record of some location, thus avoiding the need to manually reset them. In addition, marks are organized into groups, which can be switched between. Besides serving as an organizational tool to help with differentiating sets of related marks, groups can also be opened in separate windows.
+A proof in a textbook cites lemmas, theorems and definitions from all over the book. Reading these references means leaving the proof for each one and then scrolling back to find your place. jumpdf keeps each place you're reading as a mark, and you switch between marks from the keyboard.
 
-For example, a proof in a textbook usually refers to a set of lemmas, theorems, definitions, etc., that are scattered throughout the book. With jumpdf, one first uses <kbd>mo2</kbd> to clone the current location into mark 2. Then, one can either scroll as usual to one of the references or use the follow link mode with <kbd>f</kbd>. Now that the reference has been read, it might, however, take a few jumps back and forth to understand how it was used in the proof. So one can repeatedly use <kbd>mn</kbd> or, more conveniently, just <kbd>,</kbd> to jump back to the previous mark. If one instead wants to view both at the same time, then one must first clone the group with <kbd>go2</kbd> and then open group 2 in a new window.
+Marks in [sioyek](https://sioyek.info/) and [zathura](https://pwmt.org/projects/zathura/) are positions you save. In zathura, <kbd>mX</kbd> saves the current position as mark X and <kbd>'X</kbd> returns to it, and the mark stays there until you press <kbd>mX</kbd> again. A jumpdf window always shows one mark, and scrolling, zooming or following a link moves that mark. When you switch to another mark, the one you leave stays where you were, so you don't set a mark again before each jump.
+
+Suppose you are reading a proof that cites a lemma. You can use jumpdf to read the proof and the lemma without losing your place in either:
+
+1. <kbd>mo2</kbd> copies the current mark into mark 2 and switches to it. Mark 1 stays on the proof.
+2. Scroll to a lemma the proof cites, or press <kbd>f</kbd>, type the number shown on the lemma's link and press <kbd>Enter</kbd>. Mark 2 is now on the lemma.
+3. <kbd>mn</kbd> switches to the previous mark, which is the proof. <kbd>,</kbd> repeats the last jump, so after that each <kbd>,</kbd> switches between the proof and the lemma.
+4. As you read further in the proof, mark 1 moves with you, so after a visit to the lemma, <kbd>,</kbd> returns to where you stopped reading rather than to where you pressed <kbd>mo2</kbd>.
+5. To see both at once, press <kbd>gw2</kbd> on the lemma. A new window opens on group 2, which starts at the lemma if it has no marks yet.
 
 ## Installation
 
@@ -77,7 +85,7 @@ jumpdf <pdf_file1> <pdf_file2> ...
 > If you are using Flatpak and you encounter the following error when opening a file from the terminal:
 >
 > ```sh
-> Error opening document: No such file or directory
+> Error opening document: Error opening file /path/to/file.pdf: No such file or directory
 > ```
 >
 > Then you need to grant access to e.g. the home directory:
@@ -90,44 +98,8 @@ jumpdf <pdf_file1> <pdf_file2> ...
 
 ### Keybindings
 
-- <kbd>\<number>\<command></kbd> (repeats \<command> \<number> times)
-  - <kbd>j</kbd>, <kbd>k</kbd> (Move down, up)
-  - <kbd>h</kbd>, <kbd>l</kbd> (Move left, right. Must not be in center mode)
-  - <kbd>d</kbd>, <kbd>u</kbd> (Move down, up half a page)
-  - <kbd>+</kbd>, <kbd>-</kbd> (Zoom in, out)
-  - <kbd>n</kbd>, <kbd>N</kbd> (Goto next, previous page containing the search string)
-- <kbd>0</kbd> (Reset zoom)
-- <kbd>c</kbd> (Toggle center mode)
-- <kbd>b</kbd> (Toggle dark mode)
-- <kbd>s</kbd> (Fit horizontally to page)
-- <kbd>a</kbd> (Fit vertically to page)
-- <kbd>gg</kbd>, <kbd>G</kbd>, <kbd>\<number>G</kbd> (Goto first, last page, page \<number>)
-- <kbd>f</kbd> (Show link numbers) + <kbd>\<number></kbd> + <kbd>Enter</kbd> (Execute link)
-- <kbd>m\<1-9></kbd> (Set current mark to \<1-9>. If the mark hasn't been set, it will be set to the current cursor)
-- <kbd>mn</kbd> (Switch to previous mark)
-- <kbd>mc\<1-9></kbd> (Clear mark \<1-9>)
-- <kbd>ms\<1-9></kbd> (Swap current mark with mark \<1-9> and switch to it)
-- <kbd>mo\<1-9></kbd> (Overwrite mark \<1-9> with the current cursor and switch to it)
-- <kbd>g\<1-9></kbd> (Set current group to \<1-9>. If the current mark of the group hasn't been set, it will be set to the current cursor)
-- <kbd>gn</kbd> (Switch to previous group)
-- <kbd>gs\<1-9></kbd> (Swap current group with group \<1-9> and switch to it)
-- <kbd>go\<1-9></kbd> (Overwrite group \<1-9> with the current group and switch to it)
-- <kbd>.</kbd> (Repeat last command (zoom, scroll, search or switch to previous mark or group))
-- <kbd>,</kbd> (Repeat last jump command (switch to previous mark or group))
-- <kbd>/</kbd>, <kbd>Esc</kbd> (Show/hide search dialog)
-- <kbd>o</kbd> (Open file chooser)
-- <kbd>Tab</kbd> (Toggle table of contents)
-  - <kbd>j</kbd>, <kbd>k</kbd> (Move down, up)
-  - <kbd>/</kbd>, <kbd>Esc</kbd> (Focus/unfocus search entry)
-  - <kbd>Enter</kbd> (Goto selected page)
-- <kbd>F11</kbd> (Toggle fullscreen)
-- <kbd>?</kbd> (Show help dialog)
+See [Keybindings in docs/configuration.md](docs/configuration.md#keybindings) or show the help dialog (default: <kbd>?</kbd>).
 
 ### Configuration
 
-```sh
-# Copy default configuration file
-mkdir -p ~/.config/jumpdf && cp data/config.toml "$_"
-# For flatpak installations
-mkdir -p ~/.var/app/io.github.b43NnUNF4vidFYFhpqaLWy2ANawtRbMtUXZY9Pf.jumpdf/config/jumpdf && cp data/config.toml "$_"
-```
+See [docs/configuration.md](docs/configuration.md).

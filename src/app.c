@@ -5,26 +5,28 @@
 #include "project_config.h"
 #include "config.h"
 #include "utils.h"
-#include "database.h"
+#include "mark_store.h"
+#include "open_documents.h"
+#include "window_state.h"
 
-static void window_update_cursor_cb(gpointer win_ptr, gpointer user_data);
-static void window_redraw_cb(gpointer win_ptr, gpointer user_data);
-static void database_update_mark_manager_cb(gpointer uri_ptr, gpointer manager_ptr, gpointer user_data);
+static void present_if_opened(App *app, Window *win, gboolean opened,
+    GError *error);
+static void track_window_state(App *app, GtkWindow *win);
+static void on_window_state_changed(GObject *win, GParamSpec *pspec,
+    gpointer user_data);
+static void save_window_state(App *app);
 
 static void on_file_dialog_response(GObject *source_object, GAsyncResult *res, gpointer user_data);
 
 struct _App {
     GtkApplication parent;
 
-    /*
-    * Key: URI
-    * Value: ViewerMarkManager *
-    * NOTE: a URI can have multiple mark managers with the same groups,
-    * but with a different current_group. The value here is just a default
-    */
-    GHashTable *uri_mark_manager_map;
-    GPtrArray *windows;
-    Database *db;
+    OpenDocuments *documents;
+    MarkStore *mark_store;
+
+    WindowState window_state;
+    gboolean window_state_changed;
+    gchar *window_state_path;
 };
 
 G_DEFINE_TYPE(App, app, GTK_TYPE_APPLICATION)
@@ -40,35 +42,68 @@ int app_run(int argc, char *argv[])
 
 static void app_init(App *app)
 {
-    gchar *db_filename = NULL;
+    UNUSED(app);
+}
+
+static void app_startup(GApplication *application)
+{
+    App *app = JUMPDF_APP(application);
+    GError *error = NULL;
+    gchar *store_path = NULL;
+
+    G_APPLICATION_CLASS(app_parent_class)->startup(application);
 
     g_config = config_new();
     config_load(g_config);
 
-    db_filename = g_build_filename(g_get_user_data_dir(), APP_NAME_STR, "jumpdf.db", NULL);
-    ensure_path_exists(db_filename);
-    app->db = database_open(db_filename);
-    database_check_update(app->db);
-    g_free(db_filename);
+    store_path = g_build_filename(g_get_user_data_dir(), APP_NAME_STR, "jumpdf.db", NULL);
+    app->mark_store = mark_store_open(store_path, &error);
+    if (app->mark_store == NULL) {
+        g_printerr("Marks will not be saved this session: %s\n", error->message);
+        g_error_free(error);
+    }
+    g_free(store_path);
 
-    app->uri_mark_manager_map = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)viewer_mark_manager_destroy);
-    app->windows = g_ptr_array_new();
+    app->documents = open_documents_new(app->mark_store,
+        &(OpenDocumentsSetup){
+            .steps = g_config->steps,
+            .default_scale = g_config->default_scale,
+            .min_scale = g_config->min_scale,
+            .scale_step = g_config->scale_step,
+            .keymap = g_config->keymap,
+            .watch = g_config->auto_reload,
+        });
+
+    app->window_state_path = g_build_filename(g_get_user_state_dir(),
+        APP_NAME_STR, "window-state.ini", NULL);
+    app->window_state = window_state_load(app->window_state_path);
+    app->window_state_changed = FALSE;
+}
+
+static void app_shutdown(GApplication *application)
+{
+    App *app = JUMPDF_APP(application);
+
+    save_window_state(app);
+    g_clear_pointer(&app->documents, open_documents_free);
+    mark_store_close(app->mark_store);
+    app->mark_store = NULL;
+
+    G_APPLICATION_CLASS(app_parent_class)->shutdown(application);
 }
 
 static void app_finalize(GObject *object)
 {
     App *app = JUMPDF_APP(object);
 
-    app_update_database_mark_managers(app);
-    g_hash_table_destroy(app->uri_mark_manager_map);
+    g_free(app->window_state_path);
 
-    g_ptr_array_free(app->windows, TRUE);
-
-    database_close(app->db);
-    free(app->db);
-
-    config_destroy(g_config);
-    free(g_config);
+    /* NULL in a process that only forwarded files */
+    if (g_config != NULL) {
+        config_destroy(g_config);
+        free(g_config);
+        g_config = NULL;
+    }
 
     G_OBJECT_CLASS(app_parent_class)->finalize(object);
 }
@@ -78,135 +113,45 @@ static void app_activate(GApplication *app)
     app_open_file_chooser(JUMPDF_APP(app));
 }
 
-static void app_open(GApplication *app, GFile **files, int n_files,
+static void app_open(GApplication *application, GFile **files, int n_files,
     const char *hint)
 {
     UNUSED(hint);
 
-    ViewerMarkManager *mark_manager;
-    Window *win;
-    GPtrArray *new_windows = g_ptr_array_sized_new(n_files);
+    App *app = JUMPDF_APP(application);
 
     for (int i = 0; i < n_files; i++) {
-        mark_manager = app_get_mark_manager(JUMPDF_APP(app), files[i]);
-        if (mark_manager != NULL) {
-            win = window_new(JUMPDF_APP(app));
-            g_ptr_array_add(new_windows, win);
+        GError *error = NULL;
+        Window *win = window_new(app, app->documents);
+        gboolean opened = window_open(win, files[i], &error);
 
-            window_open(win, files[i], mark_manager);
-            gtk_window_present(GTK_WINDOW(win));
-        }
+        present_if_opened(app, win, opened, error);
     }
+}
 
-    g_ptr_array_extend_and_steal(JUMPDF_APP(app)->windows, new_windows);
+static void app_window_removed(GtkApplication *application,
+    GtkWindow *window)
+{
+    GTK_APPLICATION_CLASS(app_parent_class)->window_removed(application,
+        window);
+
+    save_window_state(JUMPDF_APP(application));
 }
 
 static void app_class_init(AppClass *class)
 {
     G_OBJECT_CLASS(class)->finalize = app_finalize;
+    G_APPLICATION_CLASS(class)->startup = app_startup;
+    G_APPLICATION_CLASS(class)->shutdown = app_shutdown;
     G_APPLICATION_CLASS(class)->activate = app_activate;
     G_APPLICATION_CLASS(class)->open = app_open;
+    GTK_APPLICATION_CLASS(class)->window_removed = app_window_removed;
 }
 
 App *app_new(void)
 {
     return g_object_new(APP_TYPE, "application-id", APP_ID_STR, "flags",
         G_APPLICATION_HANDLES_OPEN, NULL);
-}
-
-ViewerMarkManager *app_get_mark_manager(App *app, GFile *file)
-{
-    char *uri = NULL;
-    ViewerInfo *info = NULL;
-    ViewerMarkGroup **groups = NULL;
-    ViewerCursor **default_cursors = NULL;
-    ViewerCursor *default_cursor = NULL;
-    ViewerCursor *cursor = NULL;
-    ViewerMarkManager *mark_manager = NULL;
-    ViewerMarkManager *mark_manager_memory = NULL;
-    ViewerMarkManager *mark_manager_db = NULL;
-
-    info = viewer_info_new_from_gfile(file);
-    if (info == NULL) {
-        g_free(uri);
-        return NULL;
-    }
-
-    uri = g_file_get_uri(file);
-    mark_manager_memory = g_hash_table_lookup(JUMPDF_APP(app)->uri_mark_manager_map, uri);
-    if (mark_manager_memory == NULL) {
-        app_update_database_mark_managers(JUMPDF_APP(app));
-        mark_manager_db = database_get_mark_manager(app->db, uri);
-
-        if (mark_manager_db == NULL) {
-            groups = malloc(NUM_GROUPS * sizeof(ViewerMarkGroup *));
-
-            for (unsigned int i = 0; i < NUM_GROUPS; i++) {
-                default_cursors = malloc(NUM_MARKS * sizeof(ViewerCursor *));
-                for (unsigned int j = 0; j < NUM_MARKS; j++) {
-                    default_cursors[j] = NULL;
-                }
-
-                groups[i] = viewer_mark_group_new(default_cursors, 0, 0);
-                free(default_cursors);
-            }
-
-            mark_manager = viewer_mark_manager_new(groups, 0, 0);
-            free(groups);
-
-            database_insert_mark_manager(app->db, uri, mark_manager);
-        } else {
-            mark_manager = mark_manager_db;
-        }
-
-        g_hash_table_insert(JUMPDF_APP(app)->uri_mark_manager_map,
-            uri, mark_manager);
-    } else {
-        // Copy to have the same groups and marks, but different selections 
-        mark_manager = viewer_mark_manager_copy(mark_manager_memory);
-    }
-
-    for (unsigned int j = 0; j < NUM_GROUPS; j++) {
-        for (unsigned int k = 0; k < NUM_MARKS; k++) {
-            cursor = viewer_mark_manager_get_mark(mark_manager, j, k);
-            if (cursor != NULL) {
-                cursor->info = info;
-            }
-        }
-    }
-
-    if (viewer_mark_manager_get_current_cursor(mark_manager) == NULL) {
-        default_cursor = viewer_cursor_new(info, 0, 0.0, 0.0, 1.0, TRUE, FALSE, 0);
-        viewer_mark_manager_set_mark(mark_manager, viewer_cursor_copy(default_cursor),
-            viewer_mark_manager_get_current_group_index(mark_manager),
-            viewer_mark_manager_get_current_mark_index(mark_manager));
-
-        viewer_cursor_destroy(default_cursor);
-        free(default_cursor);
-    }
-
-    return mark_manager;
-}
-
-void app_remove_window(App *app, Window *win)
-{
-    g_ptr_array_remove_fast(app->windows, win);
-}
-
-void app_update_cursors(App *app)
-{
-    g_ptr_array_foreach(app->windows, window_update_cursor_cb, NULL);
-}
-
-void app_redraw_windows(App *app)
-{
-    g_ptr_array_foreach(app->windows, window_redraw_cb, NULL);
-}
-
-void app_update_database_mark_managers(App *app)
-{
-    g_hash_table_foreach(app->uri_mark_manager_map,
-        (GHFunc)database_update_mark_manager_cb, app);
 }
 
 void app_open_file_chooser(App *app)
@@ -224,31 +169,72 @@ void app_open_file_chooser(App *app)
     gtk_file_dialog_open_multiple(file_dialog, NULL, NULL, (GAsyncReadyCallback)on_file_dialog_response, app);
 }
 
-static void window_update_cursor_cb(gpointer win_ptr, gpointer user_data)
+void app_open_group_window(App *app, Window *opener, unsigned int group_i)
 {
-    UNUSED(user_data);
+    GError *error = NULL;
+    Window *win = window_new(app, app->documents);
+    gboolean opened = window_open_group(win, opener, group_i, &error);
 
-    Window *win = win_ptr;
-
-    window_update_cursor(win);
+    present_if_opened(app, win, opened, error);
 }
 
-static void window_redraw_cb(gpointer win_ptr, gpointer user_data)
+static void present_if_opened(App *app, Window *win, gboolean opened,
+    GError *error)
 {
-    UNUSED(user_data);
+    if (!opened) {
+        g_printerr("Error opening document: %s\n", error->message);
+        g_error_free(error);
+        gtk_window_destroy(GTK_WINDOW(win));
+        return;
+    }
 
-    Window *win = win_ptr;
-
-    window_redraw(win);
+    track_window_state(app, GTK_WINDOW(win));
+    gtk_window_present(GTK_WINDOW(win));
 }
 
-static void database_update_mark_manager_cb(gpointer uri_ptr, gpointer manager_ptr, gpointer user_data)
+static void track_window_state(App *app, GtkWindow *win)
 {
-    const char *uri = uri_ptr;
-    ViewerMarkManager *manager = manager_ptr;
-    App *app = (App *)user_data;
+    window_state_apply(&app->window_state, win);
 
-    database_update_mark_manager(app->db, uri, manager);
+    g_signal_connect(win, "notify::default-width",
+        G_CALLBACK(on_window_state_changed), app);
+    g_signal_connect(win, "notify::default-height",
+        G_CALLBACK(on_window_state_changed), app);
+    g_signal_connect(win, "notify::maximized",
+        G_CALLBACK(on_window_state_changed), app);
+}
+
+static void on_window_state_changed(GObject *win, GParamSpec *pspec,
+    gpointer user_data)
+{
+    UNUSED(pspec);
+
+    App *app = user_data;
+    const WindowState state = window_state_of(GTK_WINDOW(win));
+
+    if (state.width != app->window_state.width ||
+        state.height != app->window_state.height ||
+        state.maximized != app->window_state.maximized) {
+        app->window_state = state;
+        app->window_state_changed = TRUE;
+    }
+}
+
+static void save_window_state(App *app)
+{
+    GError *error = NULL;
+
+    if (!app->window_state_changed || app->window_state_path == NULL) {
+        return;
+    }
+
+    if (!window_state_save(app->window_state_path, &app->window_state,
+            &error)) {
+        g_printerr("The window size was not saved: %s\n", error->message);
+        g_error_free(error);
+    }
+
+    app->window_state_changed = FALSE;
 }
 
 static void on_file_dialog_response(GObject *source_object, GAsyncResult *res, gpointer user_data)
