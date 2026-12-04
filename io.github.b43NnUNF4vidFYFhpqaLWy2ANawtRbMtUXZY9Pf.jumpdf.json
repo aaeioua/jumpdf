@@ -1,7 +1,7 @@
 {
     "id": "io.github.b43NnUNF4vidFYFhpqaLWy2ANawtRbMtUXZY9Pf.jumpdf",
     "runtime": "org.gnome.Platform",
-    "runtime-version": "50",
+    "runtime-version": "51",
     "sdk": "org.gnome.Sdk",
     "command": "jumpdf",
     "finish-args": [
@@ -37,8 +37,8 @@
             "sources": [
                 {
                     "type": "archive",
-                    "url": "https://poppler.freedesktop.org/poppler-26.08.0.tar.xz",
-                    "sha256": "dc906e68cea698109706ac6aa3d2c9d4512fcfcac42d90b8afcda486d1b9abd0"
+                    "url": "https://poppler.freedesktop.org/poppler-26.12.0.tar.xz",
+                    "sha256": "1c15f3b4ce790e30bc3c4d32d98efb068a4d48701820ea377d257ced083be024"
                 }
             ],
             "modules": [
@@ -69,7 +69,7 @@
             "sources": [
                 {
                     "type": "git",
-                    "tag": "v1.2.1",
+                    "tag": "v1.3.0",
                     "url": "https://github.com/aaeioua/jumpdf.git"
                 }
             ]

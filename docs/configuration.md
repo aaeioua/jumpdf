@@ -7,6 +7,18 @@ jumpdf reads its settings from `config.toml` when it starts:
 
 Every setting is optional, so the file only needs the ones you want to change. A setting that is left out or with an incorrect value uses its default.
 
+## Table of contents
+
+- [Configuration](#configuration)
+  - [Table of contents](#table-of-contents)
+  - [Quick start](#quick-start)
+  - [Settings](#settings)
+  - [Status line](#status-line)
+  - [Keybindings](#keybindings)
+    - [Commands](#commands)
+    - [Notation](#notation)
+    - [Clashes](#clashes)
+
 ## Quick start
 
 Built from source:
@@ -33,7 +45,7 @@ flatpak run --command=cp $app /app/share/jumpdf/config.toml ~/.var/app/$app/conf
 | `default_scale` | Number | `1.0` | The default zoom level. |
 | `min_scale` | Number | `0.3` | The smallest scale that zooming out reaches, where `1.0` is 100%. |
 | `scale_step` | Number | `0.1` | How much <kbd>+</kbd> and <kbd>-</kbd> change the scale, where `1.0` is 100%. |
-| `auto_reload` | Boolean | `false` | Reload a document when its file changes. |
+| `auto_reload` | Boolean | `false` | Reload a document when its file changes. In the Flatpak, this works only for files in a folder jumpdf has access to (see [Usage](../README.md#usage)). <kbd>R</kbd> reloads any document by hand. |
 
 ## Status line
 

@@ -21,9 +21,17 @@ Jumpdf is a keyboard-focused PDF viewer for documents where one needs to jump be
 
 ## Motivation
 
-A common frustration when reading is the need to manually scroll back and forth between distant locations and references. With jumpdf, one can instead mark locations and jump between them. Unlike marks in similar PDF viewers like [sioyek](https://sioyek.info/) and [zathura](https://pwmt.org/projects/zathura/), however, marks in jumpdf move with the viewer instead of being a static record of some location, thus avoiding the need to manually reset them. In addition, marks are organized into groups, which can be switched between.
+A proof in a textbook cites lemmas, theorems and definitions from all over the book. Reading these references means leaving the proof for each one and then scrolling back to find your place. jumpdf keeps each place you're reading as a mark, and you switch between marks from the keyboard.
 
-For example, a proof in a textbook usually refers to a set of lemmas, theorems, definitions, etc., that are scattered throughout the book. With jumpdf, one first uses <kbd>mo2</kbd> to clone the current location into mark 2. Then, one can either scroll as usual to one of the references or follow its link by number with <kbd>f</kbd>. Now that the reference has been read, it might, however, take a few jumps back and forth to understand how it was used in the proof. So one can repeatedly use <kbd>mn</kbd> or, more conveniently, just <kbd>,</kbd> to jump back to the previous mark. If one instead wants to view both at the same time, then one can use <kbd>gw2</kbd> to open the reference in a new window on group 2, then use <kbd>mn</kbd> in the first window to return to the proof.
+Marks in [sioyek](https://sioyek.info/) and [zathura](https://pwmt.org/projects/zathura/) are positions you save. In zathura, <kbd>mX</kbd> saves the current position as mark X and <kbd>'X</kbd> returns to it, and the mark stays there until you press <kbd>mX</kbd> again. A jumpdf window always shows one mark, and scrolling, zooming or following a link moves that mark. When you switch to another mark, the one you leave stays where you were, so you don't set a mark again before each jump.
+
+Suppose you are reading a proof that cites a lemma. You can use jumpdf to read the proof and the lemma without losing your place in either:
+
+1. <kbd>mo2</kbd> copies the current mark into mark 2 and switches to it. Mark 1 stays on the proof.
+2. Scroll to a lemma the proof cites, or press <kbd>f</kbd>, type the number shown on the lemma's link and press <kbd>Enter</kbd>. Mark 2 is now on the lemma.
+3. <kbd>mn</kbd> switches to the previous mark, which is the proof. <kbd>,</kbd> repeats the last jump, so after that each <kbd>,</kbd> switches between the proof and the lemma.
+4. As you read further in the proof, mark 1 moves with you, so after a visit to the lemma, <kbd>,</kbd> returns to where you stopped reading rather than to where you pressed <kbd>mo2</kbd>.
+5. To see both at once, press <kbd>gw2</kbd> on the lemma. A new window opens on group 2, which starts at the lemma if it has no marks yet.
 
 ## Installation
 
@@ -77,7 +85,7 @@ jumpdf <pdf_file1> <pdf_file2> ...
 > If you are using Flatpak and you encounter the following error when opening a file from the terminal:
 >
 > ```sh
-> Error opening document: No such file or directory
+> Error opening document: Error opening file /path/to/file.pdf: No such file or directory
 > ```
 >
 > Then you need to grant access to e.g. the home directory:
