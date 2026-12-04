@@ -123,9 +123,9 @@ static void app_open(GApplication *application, GFile **files, int n_files,
     for (int i = 0; i < n_files; i++) {
         GError *error = NULL;
         Window *win = window_new(app, app->documents);
+        gboolean opened = window_open(win, files[i], &error);
 
-        present_if_opened(app, win, window_open(win, files[i], &error),
-            error);
+        present_if_opened(app, win, opened, error);
     }
 }
 
@@ -173,9 +173,9 @@ void app_open_group_window(App *app, Window *opener, unsigned int group_i)
 {
     GError *error = NULL;
     Window *win = window_new(app, app->documents);
+    gboolean opened = window_open_group(win, opener, group_i, &error);
 
-    present_if_opened(app, win,
-        window_open_group(win, opener, group_i, &error), error);
+    present_if_opened(app, win, opened, error);
 }
 
 static void present_if_opened(App *app, Window *win, gboolean opened,
