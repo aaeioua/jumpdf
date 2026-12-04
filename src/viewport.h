@@ -30,6 +30,7 @@ typedef struct {
 
 typedef struct {
     int steps;            /* > 0 */
+    double default_scale; /* finite, > 0: the scale resetting the zoom sets */
     double min_scale;     /* finite, > 0 */
     double scale_step;    /* finite, > 0 */
     int max_page_pixels;  /* > 0: the most pixels a page may take on either side */
@@ -74,7 +75,7 @@ void viewport_scroll_pages(const Viewport *viewport, ViewerCursor *mark,
  */
 void viewport_zoom(const Viewport *viewport, ViewerCursor *mark,
     double zoom_steps);
-/* Sets the scale to 1 within [min_scale, max_scale] */
+/* Sets the scale to default_scale within [min_scale, max_scale] */
 void viewport_reset_zoom(const Viewport *viewport, ViewerCursor *mark);
 /* A fit may go below min_scale, but never above max_scale */
 void viewport_fit_width(const Viewport *viewport, ViewerCursor *mark);

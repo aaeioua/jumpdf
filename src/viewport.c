@@ -208,7 +208,8 @@ void viewport_reset_zoom(const Viewport *viewport, ViewerCursor *mark)
         return;
     }
 
-    mark->scale = MAX(1.0, viewport->rules.min_scale);
+    mark->scale = MAX(viewport->rules.default_scale,
+        viewport->rules.min_scale);
     bring_into_range(viewport, mark);
 }
 
@@ -295,6 +296,7 @@ void viewport_goto_dest(const Viewport *viewport, ViewerCursor *mark,
 static bool rules_are_valid(const ViewportRules *rules)
 {
     return rules != NULL && rules->steps > 0 &&
+        isfinite(rules->default_scale) && rules->default_scale > 0 &&
         isfinite(rules->min_scale) && rules->min_scale > 0 &&
         isfinite(rules->scale_step) && rules->scale_step > 0 &&
         rules->max_page_pixels > 0;

@@ -202,6 +202,7 @@ static Viewer *add_viewer(OpenDocuments *documents,
     DocumentViewer *entry = g_new0(DocumentViewer, 1);
     const ViewerSetup setup = {
         .steps = documents->setup.steps,
+        .default_scale = documents->setup.default_scale,
         .min_scale = documents->setup.min_scale,
         .scale_step = documents->setup.scale_step,
         .keymap = documents->setup.keymap,

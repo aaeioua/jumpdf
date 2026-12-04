@@ -30,6 +30,7 @@ flatpak run --command=cp $app /app/share/jumpdf/config.toml ~/.var/app/$app/conf
 | --- | --- | --- | --- |
 | `file_chooser_initial_folder_path` | String | `"~/Documents"` | The folder the file chooser (<kbd>o</kbd>) opens in. A leading `~` stands for your home folder. |
 | `steps` | Integer | `15` | How many steps it takes to scroll through one page. <kbd>j</kbd>, <kbd>k</kbd>, <kbd>h</kbd> and <kbd>l</kbd> move one step, so a higher value scrolls in smaller steps. |
+| `default_scale` | Number | `1.0` | The default zoom level. |
 | `min_scale` | Number | `0.3` | The smallest scale that zooming out reaches, where `1.0` is 100%. |
 | `scale_step` | Number | `0.1` | How much <kbd>+</kbd> and <kbd>-</kbd> change the scale, where `1.0` is 100%. |
 | `auto_reload` | Boolean | `false` | Reload a document when its file changes. |

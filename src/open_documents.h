@@ -10,6 +10,7 @@ typedef struct OpenDocuments OpenDocuments;
 
 typedef struct {
     int steps;
+    double default_scale;
     double min_scale;
     double scale_step;
     const Keymap *keymap;

@@ -251,6 +251,7 @@ static Viewport *viewport_new_for_document(const DocumentVersion *version,
 {
     const ViewportRules rules = {
         .steps = setup->steps,
+        .default_scale = setup->default_scale,
         .min_scale = setup->min_scale,
         .scale_step = setup->scale_step,
         .max_page_pixels = RENDERER_MAX_PAGE_PIXELS,

@@ -7,6 +7,7 @@
 
 #define DEFAULT_FILE_CHOOSER_INITIAL_FOLDER_PATH "~/Documents"
 #define DEFAULT_STEPS 15 // Number of steps in a page.
+#define DEFAULT_DEFAULT_SCALE 1.0 // The scale reset_zoom sets
 #define DEFAULT_MIN_SCALE 0.3 // To prevent divide by zero
 #define DEFAULT_SCALE_STEP 0.1 // How much to scale the PDF on each event
 #define DEFAULT_AUTO_RELOAD FALSE // Reload a document when its file changes
@@ -59,6 +60,7 @@ void config_init(Config *config)
 {
     config->file_chooser_initial_folder_path = NULL;
     config->steps = -1;
+    config->default_scale = -1.0;
     config->min_scale = -1.0;
     config->scale_step = -1.0;
     config->auto_reload = DEFAULT_AUTO_RELOAD;
@@ -90,6 +92,16 @@ void config_set_steps(Config *config, int steps)
         config->steps = DEFAULT_STEPS;
     } else {
         config->steps = steps;
+    }
+}
+
+void config_set_default_scale(Config *config, double default_scale)
+{
+    if (!isfinite(default_scale) || default_scale <= 0.0) {
+        g_printerr("\"default_scale\" must be a finite number greater than 0.0. Using default value.\n");
+        config->default_scale = DEFAULT_DEFAULT_SCALE;
+    } else {
+        config->default_scale = default_scale;
     }
 }
 
@@ -140,6 +152,7 @@ void config_load_default(Config *config)
 {
     config_set_file_chooser_initial_folder_path(config, g_strdup(DEFAULT_FILE_CHOOSER_INITIAL_FOLDER_PATH));
     config_set_steps(config, DEFAULT_STEPS);
+    config_set_default_scale(config, DEFAULT_DEFAULT_SCALE);
     config_set_min_scale(config, DEFAULT_MIN_SCALE);
     config_set_scale_step(config, DEFAULT_SCALE_STEP);
     config->auto_reload = DEFAULT_AUTO_RELOAD;
@@ -197,6 +210,8 @@ static void config_parse_settings(Config *config, const toml_table_t *settings)
             DEFAULT_FILE_CHOOSER_INITIAL_FOLDER_PATH));
     config_set_steps(config,
         settings_int(settings, "steps", DEFAULT_STEPS));
+    config_set_default_scale(config,
+        settings_double(settings, "default_scale", DEFAULT_DEFAULT_SCALE));
     config_set_min_scale(config,
         settings_double(settings, "min_scale", DEFAULT_MIN_SCALE));
     config_set_scale_step(config,

@@ -67,6 +67,7 @@ static void app_startup(GApplication *application)
     app->documents = open_documents_new(app->mark_store,
         &(OpenDocumentsSetup){
             .steps = g_config->steps,
+            .default_scale = g_config->default_scale,
             .min_scale = g_config->min_scale,
             .scale_step = g_config->scale_step,
             .keymap = g_config->keymap,
