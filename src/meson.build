@@ -1,5 +1,4 @@
-sources = [
-    'main.c',
+lib_sources = [
     'config.c',
     'toml.c',
     'utils.c',
@@ -33,7 +32,17 @@ configure_file(input : 'project_config.h.in',
            output : 'project_config.h',
            configuration : conf_data)
 
+# Everything but main.c, so that tests link the code the app runs
+jumpdf_core = static_library('jumpdf_core',
+       sources : lib_sources,
+       dependencies : deps)
+
+jumpdf_dep = declare_dependency(
+       link_with : jumpdf_core,
+       include_directories : include_directories('.'),
+       dependencies : deps)
+
 executable(app_name,
-       sources : sources,
-       dependencies : deps,
+       sources : 'main.c',
+       dependencies : jumpdf_dep,
        install : true)

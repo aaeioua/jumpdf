@@ -15,6 +15,7 @@ Jumpdf is a keyboard-focused PDF viewer for documents where one needs to jump be
       - [Dependencies](#dependencies)
       - [Install](#install)
       - [Uninstall](#uninstall)
+      - [Test](#test)
   - [Usage](#usage)
     - [Keybindings](#keybindings)
     - [Configuration](#configuration)
@@ -64,6 +65,13 @@ meson install -C release
 
 ```sh
 ninja uninstall -C release
+```
+
+#### Test
+
+```sh
+meson setup builddir --buildtype=debug
+meson test -C builddir
 ```
 
 ## Usage
