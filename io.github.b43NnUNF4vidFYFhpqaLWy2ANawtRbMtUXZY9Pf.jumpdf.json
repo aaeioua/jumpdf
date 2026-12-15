@@ -68,9 +68,15 @@
             ],
             "sources": [
                 {
-                    "type": "git",
-                    "tag": "v1.3.0",
-                    "url": "https://github.com/aaeioua/jumpdf.git"
+                    "type": "dir",
+                    "path": ".",
+                    "skip": [
+                        ".flatpak-builder",
+                        ".git",
+                        "builddir",
+                        "release",
+                        "repo"
+                    ]
                 }
             ]
         }
