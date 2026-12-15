@@ -15,10 +15,7 @@ typedef enum {
 
 /*
  * Opens the store at `path`, creating the file and its directory if needed,
- * and migrates older schemas (backing the file up first). Returns NULL and
- * sets `error` if the file can't be opened or migrated, or was written by a
- * newer jumpdf; in that case the file is left untouched. Every function below
- * treats a NULL store as "no persistence". ":memory:" works for tests.
+ * and migrates older schemas, first backing the file up to <path>.v<N>.bak.
  */
 MarkStore *mark_store_open(const char *path, GError **error);
 void mark_store_close(MarkStore *store);

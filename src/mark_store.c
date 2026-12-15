@@ -1,6 +1,7 @@
 #include "mark_store.h"
 
 #include <errno.h>
+#include <glib/gstdio.h>
 #include <math.h>
 #include <sqlite3.h>
 #include <stdlib.h>
@@ -8,6 +9,7 @@
 
 #define SCHEMA_VERSION 3
 #define BUSY_TIMEOUT_MS 5000
+#define WAL_RETRY_INTERVAL_MS 10
 
 #define SCHEMA_V2_SQL \
     "CREATE TABLE document (" \
@@ -38,6 +40,9 @@
 /* Add slide mode */
 #define MIGRATION_V2_V3_SQL \
     "ALTER TABLE mark ADD COLUMN slide_mode INTEGER NOT NULL DEFAULT 0;"
+
+#define SET_VERSION_SQL \
+    "PRAGMA user_version = " G_STRINGIFY(SCHEMA_VERSION) ";"
 
 /* migrations[v] moves the schema from version v to v + 1 */
 static const char *const migrations[SCHEMA_VERSION] = {
@@ -123,12 +128,15 @@ static GQuark mark_store_error_quark(void);
 static gboolean is_in_memory(const char *path);
 static gboolean ensure_parent_directory(const char *path, GError **error);
 static gboolean migrate(sqlite3 *db, const char *path, GError **error);
-static gboolean run_migration(sqlite3 *db, int from, const char *sql, int to,
+static gboolean migrate_locked(sqlite3 *db, const char *path, GError **error);
+static gboolean read_supported_version(sqlite3 *db, int *version,
     GError **error);
-static gboolean run_migration_locked(sqlite3 *db, int from, const char *sql,
-    int to, GError **error);
-static gboolean back_up(sqlite3 *db, const char *path, int version,
+static gboolean back_up(const char *path, int version, GError **error);
+static void remove_partial_backup(const char *partial_path);
+static gboolean vacuum_into(const char *path, const char *copy_path,
     GError **error);
+static gboolean rename_file(const char *from, const char *to, GError **error);
+static gboolean switch_to_wal(sqlite3 *db, GError **error);
 static gboolean prepare_statements(MarkStore *store, GError **error);
 static gboolean query_int(sqlite3 *db, const char *sql, const char *arg,
     int *result, GError **error);
@@ -179,8 +187,8 @@ MarkStore *mark_store_open(const char *path, GError **error)
 
     /* The journal mode is only changed once the schema is known to be ours */
     if (!migrate(store->db, path, error) ||
-        !exec(store->db, "PRAGMA journal_mode = WAL;"
-                         "PRAGMA synchronous = NORMAL;", error) ||
+        !switch_to_wal(store->db, error) ||
+        !exec(store->db, "PRAGMA synchronous = NORMAL;", error) ||
         !prepare_statements(store, error)) {
         g_prefix_error(error, "%s: ", path);
         mark_store_close(store);
@@ -294,19 +302,43 @@ static gboolean ensure_parent_directory(const char *path, GError **error)
 static gboolean migrate(sqlite3 *db, const char *path, GError **error)
 {
     int version;
+
+    if (!read_supported_version(db, &version, error)) {
+        return FALSE;
+    }
+
+    if (version == SCHEMA_VERSION) {
+        return TRUE;
+    }
+
+    gboolean migrated = exec(db, "BEGIN IMMEDIATE;", error);
+    if (migrated) {
+        migrated = migrate_locked(db, path, error) &&
+            exec(db, "COMMIT;", error);
+        if (!migrated) {
+            sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        }
+    }
+
+    if (!migrated) {
+        g_prefix_error(error, "Could not migrate from schema version %d: ",
+            version);
+    }
+
+    return migrated;
+}
+
+/* Runs in the transaction that holds the store's write lock */
+static gboolean migrate_locked(sqlite3 *db, const char *path, GError **error)
+{
+    int version;
     int has_data;
 
-    if (!query_int(db, "PRAGMA user_version;", NULL, &version, error)) {
+    if (!read_supported_version(db, &version, error)) {
         return FALSE;
     }
 
-    if (version > SCHEMA_VERSION) {
-        g_set_error(error, mark_store_error_quark(), 0,
-            "written by a newer jumpdf (schema version %d, expected at most %d)",
-            version, SCHEMA_VERSION);
-        return FALSE;
-    }
-
+    /* Another jumpdf process got here first */
     if (version == SCHEMA_VERSION) {
         return TRUE;
     }
@@ -322,87 +354,134 @@ static gboolean migrate(sqlite3 *db, const char *path, GError **error)
 
         /* A new store gets the same schema as a migrated one */
         if (!has_data) {
-            return run_migration(db, 0, SCHEMA_V2_SQL MIGRATION_V2_V3_SQL,
-                SCHEMA_VERSION, error);
+            return exec(db, SCHEMA_V2_SQL MIGRATION_V2_V3_SQL SET_VERSION_SQL,
+                error);
         }
     }
 
-    if (!back_up(db, path, version, error)) {
+    if (!back_up(path, version, error)) {
         return FALSE;
     }
 
     for (int from = version; from < SCHEMA_VERSION; from++) {
-        if (!run_migration(db, from, migrations[from], from + 1, error)) {
+        if (!exec(db, migrations[from], error)) {
             return FALSE;
         }
+    }
+
+    return exec(db, SET_VERSION_SQL, error);
+}
+
+/* Reads the schema version, refusing one from a newer jumpdf */
+static gboolean read_supported_version(sqlite3 *db, int *version,
+    GError **error)
+{
+    if (!query_int(db, "PRAGMA user_version;", NULL, version, error)) {
+        return FALSE;
+    }
+
+    if (*version > SCHEMA_VERSION) {
+        g_set_error(error, mark_store_error_quark(), 0,
+            "written by a newer jumpdf (schema version %d, expected at most %d)",
+            *version, SCHEMA_VERSION);
+        return FALSE;
     }
 
     return TRUE;
 }
 
-/* Runs `sql` and moves user_version from `from` to `to` in one transaction */
-static gboolean run_migration(sqlite3 *db, int from, const char *sql, int to,
-    GError **error)
-{
-    if (!exec(db, "BEGIN IMMEDIATE;", error)) {
-        return FALSE;
-    }
-
-    gboolean migrated = run_migration_locked(db, from, sql, to, error) &&
-        exec(db, "COMMIT;", error);
-    if (!migrated) {
-        sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
-        g_prefix_error(error, "Could not migrate from schema version %d: ",
-            from);
-    }
-
-    return migrated;
-}
-
-static gboolean run_migration_locked(sqlite3 *db, int from, const char *sql,
-    int to, GError **error)
-{
-    int version;
-
-    if (!query_int(db, "PRAGMA user_version;", NULL, &version, error)) {
-        return FALSE;
-    }
-
-    /* Another jumpdf process got here first */
-    if (version != from) {
-        return TRUE;
-    }
-
-    gchar *set_version = g_strdup_printf("PRAGMA user_version = %d;", to);
-    gboolean migrated = exec(db, sql, error) && exec(db, set_version, error);
-    g_free(set_version);
-
-    return migrated;
-}
-
-/* Copies the store to <path>.v<version>.bak, keeping any earlier copy */
-static gboolean back_up(sqlite3 *db, const char *path, int version,
-    GError **error)
+/* Copies the store to <path>.v<version>.bak */
+static gboolean back_up(const char *path, int version, GError **error)
 {
     if (is_in_memory(path)) {
         return TRUE;
     }
 
     gchar *backup_path = g_strdup_printf("%s.v%d.bak", path, version);
-    gboolean backed_up = TRUE;
+    gboolean backed_up = g_file_test(backup_path, G_FILE_TEST_EXISTS);
 
-    if (!g_file_test(backup_path, G_FILE_TEST_EXISTS)) {
-        char *sql = sqlite3_mprintf("VACUUM INTO %Q;", backup_path);
-        backed_up = exec(db, sql, error);
-        sqlite3_free(sql);
+    if (!backed_up) {
+        gchar *partial_path = g_strconcat(backup_path, ".tmp", NULL);
 
+        remove_partial_backup(partial_path);
+        backed_up = vacuum_into(path, partial_path, error) &&
+            rename_file(partial_path, backup_path, error);
         if (!backed_up) {
+            remove_partial_backup(partial_path);
             g_prefix_error(error, "Could not back up to %s: ", backup_path);
         }
+
+        g_free(partial_path);
     }
 
     g_free(backup_path);
     return backed_up;
+}
+
+/* Removes what an interrupted VACUUM INTO leaves */
+static void remove_partial_backup(const char *partial_path)
+{
+    gchar *journal_path = g_strconcat(partial_path, "-journal", NULL);
+
+    g_remove(partial_path);
+    g_remove(journal_path);
+    g_free(journal_path);
+}
+
+static gboolean vacuum_into(const char *path, const char *copy_path,
+    GError **error)
+{
+    sqlite3 *db;
+    gboolean copied = FALSE;
+
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        set_sqlite_error(error, db, "Could not open the Mark store");
+    } else {
+        sqlite3_busy_timeout(db, BUSY_TIMEOUT_MS);
+        char *sql = sqlite3_mprintf("PRAGMA synchronous = FULL;"
+                                    "VACUUM INTO %Q;", copy_path);
+        copied = exec(db, sql, error);
+        sqlite3_free(sql);
+    }
+
+    sqlite3_close(db);
+    return copied;
+}
+
+static gboolean rename_file(const char *from, const char *to, GError **error)
+{
+    if (g_rename(from, to) == 0) {
+        return TRUE;
+    }
+
+    int saved_errno = errno;
+    g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(saved_errno),
+        "Could not rename %s: %s", from, g_strerror(saved_errno));
+    return FALSE;
+}
+
+/*
+ * SQLite can report the store busy here without waiting for its busy timeout,
+ * so this does all the waiting itself, for as long as that timeout.
+ */
+static gboolean switch_to_wal(sqlite3 *db, GError **error)
+{
+    const gint64 deadline = g_get_monotonic_time() +
+        BUSY_TIMEOUT_MS * G_TIME_SPAN_MILLISECOND;
+    int rc;
+
+    sqlite3_busy_timeout(db, 0);
+    while ((rc = sqlite3_exec(db, "PRAGMA journal_mode = WAL;", NULL, NULL,
+                NULL)) == SQLITE_BUSY && g_get_monotonic_time() < deadline) {
+        g_usleep(WAL_RETRY_INTERVAL_MS * G_TIME_SPAN_MILLISECOND);
+    }
+
+    if (rc != SQLITE_OK) {
+        set_sqlite_error(error, db, "Could not switch to WAL mode");
+    }
+    sqlite3_busy_timeout(db, BUSY_TIMEOUT_MS);
+
+    return rc == SQLITE_OK;
 }
 
 static gboolean prepare_statements(MarkStore *store, GError **error)

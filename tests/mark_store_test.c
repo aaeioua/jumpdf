@@ -248,6 +248,15 @@ static void assert_file_unchanged(const gchar *path, GBytes *before)
     g_bytes_unref(after);
 }
 
+/* Asserts that `expected`, sorted and joined by spaces, is all `t` holds */
+static void assert_files(const TestDir *t, const gchar *expected)
+{
+    gchar *files = files_ending_in(t->dir, "");
+
+    g_assert_cmpstr(files, ==, expected);
+    g_free(files);
+}
+
 static void assert_open_fails(const gchar *path)
 {
     GError *error = NULL;
@@ -519,6 +528,33 @@ static void write_old_store(const gchar *path, const OldStore *old)
     raw_exec(db, old->sql);
     g_assert_cmpint(raw_int(db, "PRAGMA user_version;"), ==, old->version);
     raw_close(db);
+}
+
+/* Asserts that `store`, migrated from `old`, gives back URI_A's Marks */
+static void assert_migrated_marks(MarkStore *store, const OldStore *old)
+{
+    ViewerMarkManager *loaded = load_found(store, URI_A);
+
+    assert_group_selection(loaded, 2, old->version == 0 ? 0 : 1);
+    assert_mark(loaded, 0, 0, 5, 1.5, 200.25, 1.25, false, true, false);
+    assert_mark(loaded, 2, 3, 17, 0.0, 33.5, 2.0, true, false, false);
+    assert_mark(loaded, 2, 8, 99, 0.0, -4.0, 0.75, true, true, false);
+    assert_marks_set(loaded, "0:0 2:3 2:8");
+    viewer_mark_manager_destroy(loaded);
+}
+
+/* Asserts that the backup of `path` has `version` and the rows in `counts` */
+static void assert_backup(const gchar *path, int version, const gchar *counts)
+{
+    gchar *backup = g_strdup_printf("%s.v%d.bak", path, version);
+
+    g_assert_true(g_file_test(backup, G_FILE_TEST_IS_REGULAR));
+    g_assert_cmpint(user_version(backup), ==, version);
+    gchar *backup_counts = table_counts(backup);
+    g_assert_cmpstr(backup_counts, ==, counts);
+
+    g_free(backup_counts);
+    g_free(backup);
 }
 
 static void test_save_then_load_gives_back_every_field(TestDir *t,
@@ -988,6 +1024,36 @@ static void test_failed_migration_step_leaves_file(TestDir *t,
     g_free(counts);
 }
 
+static void test_failed_v0_migration_leaves_file(TestDir *t,
+    gconstpointer data)
+{
+    (void)data;
+    write_old_store(t->path, &old_v0);
+    sqlite3 *db = raw_open(t->path);
+    raw_exec(db, "DROP TABLE cursor;");
+    raw_close(db);
+    gchar *counts = table_counts(t->path);
+    gchar *schema = schema_description(t->path);
+
+    /* Version 0 to 1 works without a cursor table; 1 to 2 doesn't */
+    for (int attempt = 0; attempt < 2; attempt++) {
+        assert_open_fails(t->path);
+
+        g_assert_cmpint(user_version(t->path), ==, 0);
+        gchar *counts_after = table_counts(t->path);
+        gchar *schema_after = schema_description(t->path);
+        g_assert_cmpstr(counts_after, ==, counts);
+        g_assert_cmpstr(schema_after, ==, schema);
+        assert_files(t, "marks.db marks.db.v0.bak");
+
+        g_free(schema_after);
+        g_free(counts_after);
+    }
+
+    g_free(schema);
+    g_free(counts);
+}
+
 static void test_newer_schema_is_refused(TestDir *t, gconstpointer data)
 {
     (void)data;
@@ -1030,6 +1096,62 @@ static void test_existing_backup_is_kept(TestDir *t, gconstpointer data)
     g_free(backup);
 }
 
+static void test_interrupted_backup_is_replaced(TestDir *t,
+    gconstpointer data)
+{
+    (void)data;
+    const gchar *const leftovers[] = {".v1.bak.tmp", ".v1.bak.tmp-journal"};
+    GError *error = NULL;
+
+    write_old_store(t->path, &old_v1);
+    gchar *counts = table_counts(t->path);
+    for (gsize i = 0; i < G_N_ELEMENTS(leftovers); i++) {
+        gchar *leftover = g_strconcat(t->path, leftovers[i], NULL);
+        g_file_set_contents(leftover, "cut short", -1, &error);
+        g_assert_no_error(error);
+        g_free(leftover);
+    }
+
+    MarkStore *store = open_store(t->path);
+
+    assert_migrated_marks(store, &old_v1);
+    mark_store_close(store);
+    assert_backup(t->path, 1, counts);
+    assert_files(t, "marks.db marks.db.v1.bak");
+
+    g_free(counts);
+}
+
+static void test_failed_backup_leaves_none(TestDir *t, gconstpointer data)
+{
+    (void)data;
+    write_old_store(t->path, &old_v1);
+    sqlite3 *db = raw_open(t->path);
+    const gsize page_size = raw_int(db, "PRAGMA page_size;");
+    const gsize cursor_page = raw_int(db,
+        "SELECT rootpage FROM sqlite_master WHERE name = 'cursor';");
+    raw_close(db);
+
+    /* The copy fails when it reaches the cursor table */
+    gchar *contents = NULL;
+    gsize length = 0;
+    GError *error = NULL;
+    g_file_get_contents(t->path, &contents, &length, &error);
+    g_assert_no_error(error);
+    g_assert_cmpuint(cursor_page * page_size, <=, length);
+    memset(contents + (cursor_page - 1) * page_size, 0xff, page_size);
+    g_file_set_contents(t->path, contents, length, &error);
+    g_assert_no_error(error);
+    g_free(contents);
+    GBytes *before = file_bytes(t->path);
+
+    assert_open_fails(t->path);
+
+    assert_files(t, "marks.db");
+    assert_file_unchanged(t->path, before);
+    g_bytes_unref(before);
+}
+
 static void test_new_store_creates_folders(TestDir *t, gconstpointer data)
 {
     (void)data;
@@ -1052,6 +1174,181 @@ static void test_new_store_creates_folders(TestDir *t, gconstpointer data)
     g_free(path);
     g_free(inner);
     g_free(outer);
+}
+
+#define CONCURRENT_ROUNDS 50
+
+#define WRITER_HOLDS_LOCK_US (300 * G_TIME_SPAN_MILLISECOND)
+
+typedef struct {
+    const gchar *path;
+    GMutex mutex;
+    GCond cond;
+    gboolean has_write_lock;
+} Writer;
+
+/* Takes the write lock, reports it, and commits a little later */
+static gpointer write_for_a_while(gpointer data)
+{
+    Writer *writer = data;
+    sqlite3 *db = raw_open(writer->path);
+    raw_exec(db, "BEGIN IMMEDIATE;");
+
+    g_mutex_lock(&writer->mutex);
+    writer->has_write_lock = TRUE;
+    g_cond_signal(&writer->cond);
+    g_mutex_unlock(&writer->mutex);
+
+    g_usleep(WRITER_HOLDS_LOCK_US);
+    raw_exec(db, "COMMIT;");
+    raw_close(db);
+
+    return NULL;
+}
+
+typedef struct {
+    const gchar *path;
+    gint *n_not_ready;
+    MarkStore *store;
+    GError *error;
+} Opener;
+
+static gpointer open_together(gpointer data)
+{
+    Opener *opener = data;
+
+    g_atomic_int_add(opener->n_not_ready, -1);
+    while (g_atomic_int_get(opener->n_not_ready) > 0) {
+        g_thread_yield();
+    }
+
+    opener->store = mark_store_open(opener->path, &opener->error);
+    return NULL;
+}
+
+/* Opens `path` from two threads released together */
+static void open_twice_at_once(const gchar *path, MarkStore *stores[2])
+{
+    gint n_not_ready = 2;
+    Opener openers[2] = {
+        {.path = path, .n_not_ready = &n_not_ready},
+        {.path = path, .n_not_ready = &n_not_ready},
+    };
+    GThread *threads[2];
+
+    for (int i = 0; i < 2; i++) {
+        threads[i] = g_thread_new("opener", open_together, &openers[i]);
+    }
+    for (int i = 0; i < 2; i++) {
+        g_thread_join(threads[i]);
+    }
+    for (int i = 0; i < 2; i++) {
+        g_assert_no_error(openers[i].error);
+        g_assert_nonnull(openers[i].store);
+        stores[i] = openers[i].store;
+    }
+}
+
+static void test_old_store_opens_twice_at_once(TestDir *t, gconstpointer data)
+{
+    const OldStore *old = data;
+
+    for (int round = 0; round < CONCURRENT_ROUNDS; round++) {
+        gchar *path = g_strdup_printf("%s/%d.db", t->dir, round);
+        write_old_store(path, old);
+        gchar *counts = table_counts(path);
+        MarkStore *stores[2];
+
+        open_twice_at_once(path, stores);
+
+        for (int i = 0; i < 2; i++) {
+            assert_migrated_marks(stores[i], old);
+            mark_store_close(stores[i]);
+        }
+        g_assert_cmpint(user_version(path), ==, 3);
+        assert_backup(path, old->version, counts);
+
+        g_free(counts);
+        g_free(path);
+    }
+}
+
+static void test_new_store_opens_twice_at_once(TestDir *t, gconstpointer data)
+{
+    (void)data;
+
+    for (int round = 0; round < CONCURRENT_ROUNDS; round++) {
+        gchar *path = g_strdup_printf("%s/%d.db", t->dir, round);
+        MarkStore *stores[2];
+
+        open_twice_at_once(path, stores);
+
+        /* What one saves, the other loads */
+        ViewerMarkManager *saved = empty_manager(4, 7);
+        set_mark(saved, 4, 0, 41, 0.0, 3.25, 1.75, false, true, true);
+        g_assert_true(mark_store_save(stores[0], URI_A, saved));
+        ViewerMarkManager *loaded = load_found(stores[1], URI_A);
+        assert_group_selection(loaded, 4, 7);
+        assert_mark(loaded, 4, 0, 41, 0.0, 3.25, 1.75, false, true, true);
+        assert_marks_set(loaded, "4:0");
+
+        viewer_mark_manager_destroy(loaded);
+        viewer_mark_manager_destroy(saved);
+        mark_store_close(stores[0]);
+        mark_store_close(stores[1]);
+        g_assert_cmpint(user_version(path), ==, 3);
+        g_free(path);
+    }
+
+    gchar *backups = files_ending_in(t->dir, ".bak");
+    g_assert_cmpstr(backups, ==, "");
+    g_free(backups);
+}
+
+static void test_wal_switch_waits_for_writer(TestDir *t, gconstpointer data)
+{
+    (void)data;
+    mark_store_close(open_store(t->path));
+    sqlite3 *db = raw_open(t->path);
+    raw_exec(db, "PRAGMA journal_mode = DELETE;");
+    raw_close(db);
+
+    Writer writer = {.path = t->path};
+    g_mutex_init(&writer.mutex);
+    g_cond_init(&writer.cond);
+    GThread *thread = g_thread_new("writer", write_for_a_while, &writer);
+    g_mutex_lock(&writer.mutex);
+    while (!writer.has_write_lock) {
+        g_cond_wait(&writer.cond, &writer.mutex);
+    }
+    g_mutex_unlock(&writer.mutex);
+
+    MarkStore *store = open_store(t->path);
+
+    g_thread_join(thread);
+    g_cond_clear(&writer.cond);
+    g_mutex_clear(&writer.mutex);
+    db = raw_open(t->path);
+    gchar *journal_mode = raw_text(db, "PRAGMA journal_mode;");
+    g_assert_cmpstr(journal_mode, ==, "wal");
+    g_free(journal_mode);
+    raw_close(db);
+    mark_store_close(store);
+}
+
+static void test_current_store_ignores_writer(TestDir *t, gconstpointer data)
+{
+    (void)data;
+    mark_store_close(open_store(t->path));
+
+    /* Held until after the open, so an open that waited for it would fail */
+    sqlite3 *writer = raw_open(t->path);
+    raw_exec(writer, "BEGIN IMMEDIATE;");
+
+    mark_store_close(open_store(t->path));
+
+    raw_exec(writer, "COMMIT;");
+    raw_close(writer);
 }
 
 static void test_non_sqlite_file_is_refused(TestDir *t, gconstpointer data)
@@ -1124,10 +1421,26 @@ int main(int argc, char *argv[])
         test_existing_backup_is_kept);
     ADD("/mark-store/migration/failed-step-leaves-file",
         test_failed_migration_step_leaves_file);
+    ADD("/mark-store/migration/v0/failed-step-leaves-file",
+        test_failed_v0_migration_leaves_file);
     ADD("/mark-store/migration/newer-schema-is-refused",
         test_newer_schema_is_refused);
+    ADD("/mark-store/migration/interrupted-backup-is-replaced",
+        test_interrupted_backup_is_replaced);
+    ADD("/mark-store/migration/failed-backup-leaves-none",
+        test_failed_backup_leaves_none);
     ADD("/mark-store/open/new-store-creates-folders",
         test_new_store_creates_folders);
+    ADD_WITH("/mark-store/open/v0/twice-at-once", &old_v0,
+        test_old_store_opens_twice_at_once);
+    ADD_WITH("/mark-store/open/v1/twice-at-once", &old_v1,
+        test_old_store_opens_twice_at_once);
+    ADD("/mark-store/open/new-store-twice-at-once",
+        test_new_store_opens_twice_at_once);
+    ADD("/mark-store/open/wal-switch-waits-for-writer",
+        test_wal_switch_waits_for_writer);
+    ADD("/mark-store/open/current-store-ignores-writer",
+        test_current_store_ignores_writer);
     ADD("/mark-store/open/non-sqlite-file-is-refused",
         test_non_sqlite_file_is_refused);
 
