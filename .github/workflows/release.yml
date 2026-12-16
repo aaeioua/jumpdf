@@ -44,7 +44,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Flathub's update bot follows GitHub Releases, so this starts the update
+      # Flathub's update bot and Packit follow GitHub Releases, so this starts
+      # the Flathub update and the Copr builds
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

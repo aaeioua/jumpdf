@@ -1,0 +1,16 @@
+specfile_path: jumpdf.spec
+upstream_package_name: jumpdf
+upstream_tag_template: v{version}
+
+jobs:
+  - job: copr_build
+    trigger: pull_request
+    branch: main$
+    targets:
+      - fedora-all-x86_64
+      - fedora-all-aarch64
+
+  - job: copr_build
+    trigger: release
+    owner: aaeioua
+    project: jumpdf

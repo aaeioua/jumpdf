@@ -2,7 +2,8 @@
 """Check jumpdf's version and print its release notes.
 
   release_info.py check [TAG]  fail unless meson.build, the newest metainfo
-                               release and TAG, if given, name one version
+                               release, jumpdf.spec, its newest changelog
+                               entry and TAG, if given, name one version
   release_info.py notes        print the newest metainfo release as Markdown
 """
 
@@ -22,6 +23,19 @@ def meson_version():
     return match.group(1)
 
 
+def spec_versions():
+    text = (ROOT / "jumpdf.spec").read_text(encoding="utf-8")
+    version = re.search(r"^Version:\s*(\S+)", text, re.MULTILINE)
+    if version is None:
+        sys.exit("error: no Version in jumpdf.spec")
+    # RPM wants entries ordered from newest to oldest, each starting with
+    # "* DATE NAME <EMAIL> - VERSION-RELEASE"
+    entry = re.search(r"^%changelog\n\* .* - (\S+)-\S+$", text, re.MULTILINE)
+    if entry is None:
+        sys.exit("error: no changelog entry with a version in jumpdf.spec")
+    return version.group(1), entry.group(1)
+
+
 def newest_release():
     # AppStream wants releases ordered from newest to oldest
     release = ET.parse(ROOT / "data/app.metainfo.xml.in").find("releases/release")
@@ -35,9 +49,12 @@ def text_of(element):
 
 
 def check(tag):
+    spec_version, changelog_version = spec_versions()
     versions = {
         "meson.build": meson_version(),
         "data/app.metainfo.xml.in": newest_release().get("version"),
+        "jumpdf.spec": spec_version,
+        "jumpdf.spec changelog": changelog_version,
     }
     if tag is not None:
         versions["the tag"] = tag.removeprefix("v")

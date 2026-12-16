@@ -11,6 +11,7 @@ Jumpdf is a keyboard-focused PDF viewer for documents where one needs to jump be
   - [Motivation](#motivation)
   - [Installation](#installation)
     - [Flatpak](#flatpak)
+    - [Fedora](#fedora)
     - [Build](#build)
       - [Dependencies](#dependencies)
       - [Install](#install)
@@ -39,6 +40,15 @@ Suppose you are reading a proof that cites a lemma. You can use jumpdf to read t
 ### Flatpak
 
 [![jumpdf](https://flathub.org/assets/badges/flathub-badge-en.png)](https://flathub.org/apps/io.github.b43NnUNF4vidFYFhpqaLWy2ANawtRbMtUXZY9Pf.jumpdf)
+
+### Fedora
+
+Install jumpdf from [Copr](https://copr.fedorainfracloud.org/coprs/aaeioua/jumpdf/):
+
+```sh
+sudo dnf copr enable aaeioua/jumpdf
+sudo dnf install jumpdf
+```
 
 ### Build
 

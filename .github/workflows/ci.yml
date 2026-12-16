@@ -43,7 +43,7 @@ jobs:
             gcc libc6-dev meson pkg-config gettext \
             libgtk-4-dev libpoppler-glib-dev libsqlite3-dev \
             desktop-file-utils appstream
-      - name: Check that meson.build and the metainfo have the same version
+      - name: Check that meson.build, the metainfo and the spec have the same version
         run: python3 .github/scripts/release_info.py check
       - name: Build
         run: |

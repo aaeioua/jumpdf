@@ -28,6 +28,13 @@ mkdir -p ~/.config/jumpdf
 cp /usr/local/share/jumpdf/config.toml ~/.config/jumpdf/
 ```
 
+Fedora package:
+
+```sh
+mkdir -p ~/.config/jumpdf
+cp /usr/share/jumpdf/config.toml ~/.config/jumpdf/
+```
+
 Flatpak:
 
 ```sh
