@@ -89,6 +89,7 @@ static RenderJob *renderer_create_job_locked(RendererPageState *page_state,
 static void render_job_free(RenderJob *job);
 static void renderer_push_job(Renderer *renderer, RenderJob *job);
 static void render_page_async(gpointer data, gpointer user_data);
+static gboolean render_job_current_locked(const RenderJob *job);
 static void draw_loading_page(cairo_t *cr, const ViewportRect *rect,
     const char *text);
 static void renderer_schedule_notice(Renderer *renderer);
@@ -113,7 +114,7 @@ Renderer *renderer_new(DocumentVersion *version, RendererNotify notify,
 
     GError *error = NULL;
     renderer->render_pool = g_thread_pool_new(render_page_async, renderer,
-        g_get_num_processors(), TRUE, &error);
+        1, TRUE, &error);
     if (error != NULL) {
         g_warning("Failed to create render thread pool: %s", error->message);
         g_error_free(error);
@@ -525,10 +526,18 @@ static void render_page_async(gpointer data, gpointer user_data)
     RenderJob *job = data;
     Renderer *renderer = user_data;
     RendererPageState *page_state = job->page_state;
-
     const RenderScale scale = job->scale;
-    cairo_surface_t *page_surface = document_version_render(job->version,
-        job->page, scale.scale * scale.device_scale);
+    cairo_surface_t *page_surface = NULL;
+
+    g_mutex_lock(&page_state->mutex);
+    const gboolean wanted = !g_atomic_int_get(&renderer->shutting_down) &&
+        render_job_current_locked(job);
+    g_mutex_unlock(&page_state->mutex);
+
+    if (wanted) {
+        page_surface = document_version_render(job->version, job->page,
+            scale.scale * scale.device_scale);
+    }
     if (page_surface != NULL) {
         cairo_surface_set_device_scale(page_surface, scale.device_scale,
             scale.device_scale);
@@ -538,8 +547,7 @@ static void render_page_async(gpointer data, gpointer user_data)
     RenderJob *retry_job = NULL;
     g_mutex_lock(&page_state->mutex);
     page_state->in_progress = FALSE;
-    if (page_state->generation == job->generation &&
-        scales_equal(page_state->wanted_scale, scale)) {
+    if (wanted && render_job_current_locked(job)) {
         if (page_surface != NULL) {
             g_clear_pointer(&page_state->surface, cairo_surface_destroy);
             page_state->surface = g_steal_pointer(&page_surface);
@@ -569,6 +577,15 @@ static void render_page_async(gpointer data, gpointer user_data)
     if (retry_job != NULL) {
         renderer_push_job(renderer, retry_job);
     }
+}
+
+/* The job's page still wants a render at the job's scale */
+static gboolean render_job_current_locked(const RenderJob *job)
+{
+    const RendererPageState *page_state = job->page_state;
+
+    return page_state->generation == job->generation &&
+        scales_equal(page_state->wanted_scale, job->scale);
 }
 
 static void render_job_free(RenderJob *job)
