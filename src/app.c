@@ -1,4 +1,6 @@
+#include <glib-unix.h>
 #include <gtk/gtk.h>
+#include <signal.h>
 #include <stdio.h>
 
 #include "app.h"
@@ -15,6 +17,7 @@ static void track_window_state(App *app, GtkWindow *win);
 static void on_window_state_changed(GObject *win, GParamSpec *pspec,
     gpointer user_data);
 static void save_window_state(App *app);
+static gboolean on_quit_signal(gpointer user_data);
 
 static void on_file_dialog_response(GObject *source_object, GAsyncResult *res, gpointer user_data);
 
@@ -78,11 +81,21 @@ static void app_startup(GApplication *application)
         APP_NAME_STR, "window-state.ini", NULL);
     app->window_state = window_state_load(app->window_state_path);
     app->window_state_changed = FALSE;
+
+    g_unix_signal_add(SIGTERM, on_quit_signal, app);
+    g_unix_signal_add(SIGINT, on_quit_signal, app);
+    g_unix_signal_add(SIGHUP, on_quit_signal, app);
 }
 
 static void app_shutdown(GApplication *application)
 {
     App *app = JUMPDF_APP(application);
+    GList *windows;
+
+    while ((windows = gtk_application_get_windows(GTK_APPLICATION(app))) !=
+        NULL) {
+        gtk_window_destroy(GTK_WINDOW(windows->data));
+    }
 
     save_window_state(app);
     g_clear_pointer(&app->documents, open_documents_free);
@@ -235,6 +248,13 @@ static void save_window_state(App *app)
     }
 
     app->window_state_changed = FALSE;
+}
+
+static gboolean on_quit_signal(gpointer user_data)
+{
+    g_application_quit(G_APPLICATION(user_data));
+
+    return G_SOURCE_CONTINUE;
 }
 
 static void on_file_dialog_response(GObject *source_object, GAsyncResult *res, gpointer user_data)

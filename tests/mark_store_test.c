@@ -371,7 +371,7 @@ static ViewerMarkManager *load_found(MarkStore *store, const char *uri)
 {
     ViewerMarkManager *manager = NULL;
 
-    g_assert_cmpint(mark_store_load(store, uri, &manager), ==,
+    g_assert_cmpint(mark_store_load(store, uri, NULL, &manager), ==,
         MARK_STORE_FOUND);
     g_assert_nonnull(manager);
 
@@ -598,7 +598,7 @@ static void test_unsaved_document_is_not_found(TestDir *t, gconstpointer data)
     viewer_mark_manager_destroy(manager);
 
     manager = &unset_manager;
-    g_assert_cmpint(mark_store_load(store, URI_B, &manager), ==,
+    g_assert_cmpint(mark_store_load(store, URI_B, NULL, &manager), ==,
         MARK_STORE_NOT_FOUND);
     g_assert_null(manager);
 
@@ -772,7 +772,7 @@ static void test_failed_load_refuses_saves_until_closed(TestDir *t,
     raw_exec(db, "DROP TABLE mark;");
 
     ViewerMarkManager *loaded = &unset_manager;
-    g_assert_cmpint(mark_store_load(store, URI_A, &loaded), ==,
+    g_assert_cmpint(mark_store_load(store, URI_A, NULL, &loaded), ==,
         MARK_STORE_FAILED);
     g_assert_null(loaded);
 
@@ -854,7 +854,7 @@ static void test_null_store_keeps_nothing(void)
     ViewerMarkManager *manager = empty_manager(0, 0);
     ViewerMarkManager *loaded = &unset_manager;
 
-    g_assert_cmpint(mark_store_load(NULL, URI_A, &loaded), ==,
+    g_assert_cmpint(mark_store_load(NULL, URI_A, NULL, &loaded), ==,
         MARK_STORE_NOT_FOUND);
     g_assert_null(loaded);
     g_assert_false(mark_store_save(NULL, URI_A, manager));
@@ -890,6 +890,255 @@ static void test_marks_survive_reopening(TestDir *t, gconstpointer data)
     gchar *backups = files_ending_in(t->dir, ".bak");
     g_assert_cmpstr(backups, ==, "");
     g_free(backups);
+}
+
+static ViewerMarkManager *load_or_default(MarkStore *store, const char *uri)
+{
+    ViewerMarkManager *manager = NULL;
+
+    if (mark_store_load(store, uri, NULL, &manager) == MARK_STORE_NOT_FOUND) {
+        return viewer_mark_manager_new_default();
+    }
+    g_assert_nonnull(manager);
+
+    return manager;
+}
+
+static void test_other_process_keeps_changed_mark(TestDir *t,
+    gconstpointer data)
+{
+    (void)data;
+    MarkStore *seed = open_store(t->path);
+    ViewerMarkManager *seeded = viewer_mark_manager_new_default();
+
+    set_mark(seeded, 0, 1, 7, 0.0, 3.0, 1.0, true, false, false);
+    g_assert_true(mark_store_save(seed, URI_A, seeded));
+    viewer_mark_manager_destroy(seeded);
+    mark_store_close(seed);
+
+    MarkStore *a = open_store(t->path);
+    MarkStore *b = open_store(t->path);
+    ViewerMarkManager *in_a = load_found(a, URI_A);
+    ViewerMarkManager *in_b = load_found(b, URI_A);
+
+    /* A moves Mark 1 of Group 0 and closes; B only scrolled Mark 0 */
+    in_a->groups[0]->marks[1]->current_page = 42;
+    in_a->groups[0]->marks[1]->y_offset = 0.0;
+    g_assert_true(mark_store_save(a, URI_A, in_a));
+    in_b->groups[0]->marks[0]->y_offset = 5.0;
+    g_assert_true(mark_store_save(b, URI_A, in_b));
+
+    MarkStore *fresh = open_store(t->path);
+    ViewerMarkManager *loaded = load_found(fresh, URI_A);
+    assert_mark(loaded, 0, 0, 0, 0.0, 5.0, 1.0, true, false, false);
+    assert_mark(loaded, 0, 1, 42, 0.0, 0.0, 1.0, true, false, false);
+    assert_marks_set(loaded, "0:0 0:1");
+
+    viewer_mark_manager_destroy(loaded);
+    viewer_mark_manager_destroy(in_a);
+    viewer_mark_manager_destroy(in_b);
+    mark_store_close(fresh);
+    mark_store_close(a);
+    mark_store_close(b);
+}
+
+static void test_clearing_mark_keeps_other_process_marks(TestDir *t,
+    gconstpointer data)
+{
+    (void)data;
+    MarkStore *seed = open_store(t->path);
+    ViewerMarkManager *seeded = viewer_mark_manager_new_default();
+
+    set_mark(seeded, 0, 1, 10, 0.0, 0.0, 1.0, true, false, false);
+    set_mark(seeded, 0, 2, 20, 0.0, 0.0, 1.0, true, false, false);
+    g_assert_true(mark_store_save(seed, URI_A, seeded));
+    viewer_mark_manager_destroy(seeded);
+    mark_store_close(seed);
+
+    MarkStore *a = open_store(t->path);
+    MarkStore *b = open_store(t->path);
+    ViewerMarkManager *in_a = load_found(a, URI_A);
+    ViewerMarkManager *in_b = load_found(b, URI_A);
+
+    /* B moves Mark 1 and closes, then A clears Mark 2 and closes */
+    in_b->groups[0]->marks[1]->current_page = 11;
+    g_assert_true(mark_store_save(b, URI_A, in_b));
+    clear_mark(in_a, 0, 2);
+    g_assert_true(mark_store_save(a, URI_A, in_a));
+
+    MarkStore *fresh = open_store(t->path);
+    ViewerMarkManager *loaded = load_found(fresh, URI_A);
+    assert_mark(loaded, 0, 0, 0, 0.0, 0.0, 1.0, true, false, false);
+    assert_mark(loaded, 0, 1, 11, 0.0, 0.0, 1.0, true, false, false);
+    assert_marks_set(loaded, "0:0 0:1");
+
+    viewer_mark_manager_destroy(loaded);
+    viewer_mark_manager_destroy(in_a);
+    viewer_mark_manager_destroy(in_b);
+    mark_store_close(fresh);
+    mark_store_close(a);
+    mark_store_close(b);
+}
+
+static void test_untouched_new_document_keeps_other_process_marks(TestDir *t,
+    gconstpointer data)
+{
+    (void)data;
+    MarkStore *a = open_store(t->path);
+    MarkStore *b = open_store(t->path);
+    ViewerMarkManager *in_a = load_or_default(a, URI_A);
+    ViewerMarkManager *in_b = load_or_default(b, URI_A);
+
+    /* A moves Mark 0 and switches to Group 2; B changes nothing */
+    in_a->groups[0]->marks[0]->current_page = 42;
+    set_mark(in_a, 2, 0, 42, 0.0, 0.0, 1.0, true, false, false);
+    in_a->current_group = 2;
+    in_a->previous_group = 0;
+    g_assert_true(mark_store_save(a, URI_A, in_a));
+    g_assert_true(mark_store_save(b, URI_A, in_b));
+
+    MarkStore *fresh = open_store(t->path);
+    ViewerMarkManager *loaded = load_found(fresh, URI_A);
+    assert_mark(loaded, 0, 0, 42, 0.0, 0.0, 1.0, true, false, false);
+    assert_marks_set(loaded, "0:0 2:0");
+    assert_group_selection(loaded, 2, 0);
+
+    viewer_mark_manager_destroy(loaded);
+    viewer_mark_manager_destroy(in_a);
+    viewer_mark_manager_destroy(in_b);
+    mark_store_close(fresh);
+    mark_store_close(a);
+    mark_store_close(b);
+}
+
+static void test_untouched_first_mark_is_saved(TestDir *t, gconstpointer data)
+{
+    (void)data;
+    MarkStore *store = open_store(t->path);
+    ViewerMarkManager *manager = load_or_default(store, URI_A);
+
+    /* `m2` on a new document, then a move: Mark 0 stays at the top */
+    set_mark(manager, 0, 1, 9, 0.0, 0.0, 1.0, true, false, false);
+    set_group_marks(manager, 0, 1, 0);
+    g_assert_true(mark_store_save(store, URI_A, manager));
+    viewer_mark_manager_destroy(manager);
+    mark_store_close(store);
+
+    store = open_store(t->path);
+    ViewerMarkManager *loaded = load_found(store, URI_A);
+    assert_group_marks(loaded, 0, 1, 0);
+    assert_mark(loaded, 0, 0, 0, 0.0, 0.0, 1.0, true, false, false);
+    assert_mark(loaded, 0, 1, 9, 0.0, 0.0, 1.0, true, false, false);
+    assert_marks_set(loaded, "0:0 0:1");
+
+    viewer_mark_manager_destroy(loaded);
+    mark_store_close(store);
+}
+
+/* Where v1.3.0 kept a document that it opened through a symlink */
+#define URI_LINK "file:///home/reader/link.pdf"
+
+static void test_marks_move_from_old_uri(TestDir *t, gconstpointer data)
+{
+    (void)data;
+    MarkStore *store = open_store(t->path);
+    ViewerMarkManager *saved = empty_manager(3, 1);
+
+    set_group_marks(saved, 3, 4, 2);
+    set_mark(saved, 3, 4, 34, 1.0, 2.0, 1.5, false, true, false);
+    set_mark(saved, 3, 2, 32, 0.0, 0.0, 1.0, true, false, true);
+    set_mark(saved, 1, 0, 10, 0.0, 0.0, 1.0, true, false, false);
+    g_assert_true(mark_store_save(store, URI_LINK, saved));
+    viewer_mark_manager_destroy(saved);
+    mark_store_close(store);
+
+    store = open_store(t->path);
+    ViewerMarkManager *loaded = NULL;
+    g_assert_cmpint(mark_store_load(store, URI_A, URI_LINK, &loaded), ==,
+        MARK_STORE_FOUND);
+    assert_group_selection(loaded, 3, 1);
+    assert_group_marks(loaded, 3, 4, 2);
+    assert_mark(loaded, 3, 4, 34, 1.0, 2.0, 1.5, false, true, false);
+    assert_mark(loaded, 3, 2, 32, 0.0, 0.0, 1.0, true, false, true);
+    assert_mark(loaded, 1, 0, 10, 0.0, 0.0, 1.0, true, false, false);
+    assert_marks_set(loaded, "1:0 3:2 3:4");
+
+    /* Closed unchanged: the save puts every Mark under the new URI */
+    g_assert_true(mark_store_save(store, URI_A, loaded));
+    viewer_mark_manager_destroy(loaded);
+    mark_store_close(store);
+
+    store = open_store(t->path);
+    loaded = load_found(store, URI_A);
+    assert_group_selection(loaded, 3, 1);
+    assert_group_marks(loaded, 3, 4, 2);
+    assert_mark(loaded, 3, 4, 34, 1.0, 2.0, 1.5, false, true, false);
+    assert_mark(loaded, 3, 2, 32, 0.0, 0.0, 1.0, true, false, true);
+    assert_mark(loaded, 1, 0, 10, 0.0, 0.0, 1.0, true, false, false);
+    assert_marks_set(loaded, "1:0 3:2 3:4");
+    viewer_mark_manager_destroy(loaded);
+
+    /* The old URI's Marks stay where they were */
+    loaded = load_found(store, URI_LINK);
+    assert_marks_set(loaded, "1:0 3:2 3:4");
+    viewer_mark_manager_destroy(loaded);
+    mark_store_close(store);
+}
+
+static void test_found_uri_ignores_old_uri(TestDir *t, gconstpointer data)
+{
+    (void)data;
+    MarkStore *store = open_store(t->path);
+    ViewerMarkManager *at_new = empty_manager(0, 0);
+    ViewerMarkManager *at_old = empty_manager(5, 0);
+
+    set_mark(at_new, 0, 0, 1, 0.0, 0.0, 1.0, true, false, false);
+    set_mark(at_old, 5, 0, 50, 0.0, 0.0, 1.0, true, false, false);
+    g_assert_true(mark_store_save(store, URI_A, at_new));
+    g_assert_true(mark_store_save(store, URI_LINK, at_old));
+    viewer_mark_manager_destroy(at_new);
+    viewer_mark_manager_destroy(at_old);
+
+    ViewerMarkManager *loaded = NULL;
+    g_assert_cmpint(mark_store_load(store, URI_A, URI_LINK, &loaded), ==,
+        MARK_STORE_FOUND);
+    assert_group_selection(loaded, 0, 0);
+    assert_mark(loaded, 0, 0, 1, 0.0, 0.0, 1.0, true, false, false);
+    assert_marks_set(loaded, "0:0");
+
+    viewer_mark_manager_destroy(loaded);
+    mark_store_close(store);
+}
+
+static void test_failed_old_uri_load_refuses_saves(TestDir *t,
+    gconstpointer data)
+{
+    (void)data;
+    MarkStore *store = open_store(t->path);
+    ViewerMarkManager *manager = empty_manager(3, 1);
+
+    set_mark(manager, 3, 0, 10, 0.0, 0.0, 1.0, true, false, false);
+    g_assert_true(mark_store_save(store, URI_LINK, manager));
+
+    sqlite3 *db = raw_open(t->path);
+    gchar *create_mark = raw_text(db,
+        "SELECT sql FROM sqlite_master WHERE name = 'mark';");
+    raw_exec(db, "DROP TABLE mark;");
+
+    ViewerMarkManager *loaded = &unset_manager;
+    g_assert_cmpint(mark_store_load(store, URI_A, URI_LINK, &loaded), ==,
+        MARK_STORE_FAILED);
+    g_assert_null(loaded);
+
+    raw_exec(db, create_mark);
+    g_free(create_mark);
+    raw_close(db);
+
+    /* Default Marks under the new URI would hide the old URI's */
+    g_assert_false(mark_store_save(store, URI_A, manager));
+
+    viewer_mark_manager_destroy(manager);
+    mark_store_close(store);
 }
 
 /* Migration */
@@ -1412,6 +1661,22 @@ int main(int argc, char *argv[])
     g_test_add_func("/mark-store/null-store-keeps-nothing",
         test_null_store_keeps_nothing);
     ADD("/mark-store/marks-survive-reopening", test_marks_survive_reopening);
+    ADD("/mark-store/untouched-first-mark-is-saved",
+        test_untouched_first_mark_is_saved);
+
+    ADD("/mark-store/two-processes/other-keeps-changed-mark",
+        test_other_process_keeps_changed_mark);
+    ADD("/mark-store/two-processes/clearing-mark-keeps-other-marks",
+        test_clearing_mark_keeps_other_process_marks);
+    ADD("/mark-store/two-processes/untouched-new-document-keeps-other-marks",
+        test_untouched_new_document_keeps_other_process_marks);
+
+    ADD("/mark-store/old-uri/marks-move-to-new-uri",
+        test_marks_move_from_old_uri);
+    ADD("/mark-store/old-uri/found-uri-ignores-old-uri",
+        test_found_uri_ignores_old_uri);
+    ADD("/mark-store/old-uri/failed-load-refuses-saves",
+        test_failed_old_uri_load_refuses_saves);
 
     ADD("/mark-store/migration/v0/keeps-marks",
         test_v0_migration_keeps_marks);
