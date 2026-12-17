@@ -5,7 +5,10 @@ test_c_args = ['-UG_DISABLE_ASSERT']
 
 glib_dep = dependency('glib-2.0', include_type : 'system')
 
-mark_store_test = executable('mark-store-test', 'mark_store_test.c',
-        c_args : test_c_args,
-        dependencies : [jumpdf_dep, glib_dep])
-test('mark-store', mark_store_test, suite : 'unit', protocol : 'tap')
+foreach name : ['config', 'mark_store']
+    test(name.replace('_', '-'),
+            executable(name.replace('_', '-') + '-test', name + '_test.c',
+                c_args : test_c_args,
+                dependencies : [jumpdf_dep, glib_dep]),
+            suite : 'unit', protocol : 'tap')
+endforeach
