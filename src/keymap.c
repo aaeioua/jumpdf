@@ -92,6 +92,25 @@ typedef struct {
     guint keyval;
 } ShortName;
 
+typedef struct {
+    guint keypad;
+    guint main_row;
+} KeypadKey;
+
+/* Keypad keys that type no character */
+static const KeypadKey keypad_keys[] = {
+    {GDK_KEY_KP_Enter, GDK_KEY_Return},
+    {GDK_KEY_KP_Tab, GDK_KEY_Tab},
+    {GDK_KEY_KP_Home, GDK_KEY_Home},
+    {GDK_KEY_KP_Left, GDK_KEY_Left},
+    {GDK_KEY_KP_Up, GDK_KEY_Up},
+    {GDK_KEY_KP_Right, GDK_KEY_Right},
+    {GDK_KEY_KP_Down, GDK_KEY_Down},
+    {GDK_KEY_KP_Page_Up, GDK_KEY_Page_Up},
+    {GDK_KEY_KP_Page_Down, GDK_KEY_Page_Down},
+    {GDK_KEY_KP_End, GDK_KEY_End},
+};
+
 /* Written <Name> */
 static const ShortName short_names[] = {
     {"Down", GDK_KEY_Down},
@@ -424,6 +443,23 @@ gboolean keymap_is_modifier(guint keyval)
         keyval == GDK_KEY_Num_Lock;
 }
 
+guint keymap_main_key(guint keyval)
+{
+    if (keyval < GDK_KEY_KP_Space || keyval > GDK_KEY_KP_Equal) {
+        return keyval;
+    }
+
+    for (gsize i = 0; i < G_N_ELEMENTS(keypad_keys); i++) {
+        if (keypad_keys[i].keypad == keyval) {
+            return keypad_keys[i].main_row;
+        }
+    }
+
+    const gunichar c = gdk_keyval_to_unicode(keyval);
+
+    return c != 0 ? gdk_unicode_to_keyval(c) : keyval;
+}
+
 GArray *keymap_help(const Keymap *keymap)
 {
     GArray *rows = g_array_new(FALSE, FALSE, sizeof(KeymapHelpRow));
@@ -638,7 +674,7 @@ static gboolean parse_name(const char *name, Token *token, GString *reason)
         return FALSE;
     }
 
-    *token = (Token){TOKEN_KEY, keyval};
+    *token = (Token){TOKEN_KEY, keymap_main_key(keyval)};
 
     return TRUE;
 }

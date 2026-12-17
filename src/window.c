@@ -403,8 +403,11 @@ static gboolean on_key_pressed(GtkWidget *user_data, guint keyval,
     GtkEventControllerKey *event_controller)
 {
     UNUSED(keycode);
-    UNUSED(state);
     UNUSED(event_controller);
+
+    if (state & gtk_accelerator_get_default_mod_mask() & ~GDK_SHIFT_MASK) {
+        return FALSE;
+    }
 
     Window *win = (Window *)user_data;
     const ViewerKeyResult result = viewer_key(win->viewer, keyval);
@@ -431,7 +434,8 @@ static void on_scroll(GtkEventControllerScroll *controller, double dx,
         const ViewerScroll scroll = {
             .dx = dx,
             .dy = dy,
-            .zoom = state == GDK_CONTROL_MASK,
+            .zoom = (state & gtk_accelerator_get_default_mod_mask()) ==
+                GDK_CONTROL_MASK,
             .pixels = gtk_event_controller_scroll_get_unit(controller) ==
                 GDK_SCROLL_UNIT_SURFACE,
             .time = gdk_event_get_time(event),

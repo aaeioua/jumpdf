@@ -77,6 +77,8 @@ void input_free(Input *input)
 ViewerKeyResult input_feed(Input *input, const InputTarget *target,
     guint keyval)
 {
+    keyval = keymap_main_key(keyval);
+
     if (keymap_is_modifier(keyval) ||
         (is_digit(keyval) && input->open_digits >= KEYMAP_MAX_DIGITS)) {
         return (ViewerKeyResult){0};
