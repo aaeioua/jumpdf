@@ -138,7 +138,7 @@ ViewportLayout viewport_layout(const Viewport *viewport,
     const double max_width = layout.max_page_width;
     layout.column_left = to_device_pixel(viewport,
         viewport->view_width / 2.0 - scale * max_width / 2.0 +
-        (x_offset / steps) * max_width);
+        scale * (x_offset / steps) * max_width);
 
     return layout;
 }
@@ -339,6 +339,7 @@ static void bring_into_range(const Viewport *viewport, ViewerCursor *mark)
     mark->current_page = page;
     mark->y_offset = y_offset;
     mark->scale = MIN(mark->scale, viewport->max_scale);
+    mark->x_offset = CLAMP(mark->x_offset, -(double)steps, (double)steps);
 
     if (mark->center_mode) {
         mark->x_offset = 0;

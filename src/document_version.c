@@ -1,3 +1,4 @@
+#include <math.h>
 #include <poppler.h>
 
 #include "document_version.h"
@@ -34,6 +35,7 @@ typedef struct {
     GArray *areas;
 } LinksCall;
 
+static bool page_size_is_valid(PageSize size);
 static bool page_in_range(const DocumentVersion *version, int page);
 static bool with_page(DocumentVersion *version, int page, PageCall call,
     gpointer data);
@@ -53,6 +55,7 @@ static PageTarget resolve_explicit(const DocumentVersion *version,
 static PageRect from_bottom(const PopplerRectangle *rect, double height);
 
 static const PageTarget nowhere = {.page = -1, .has_top = false, .top = 0};
+static const PageSize letter = {.width = 612, .height = 792};
 
 DocumentVersion *document_version_new(GBytes *bytes, GError **error)
 {
@@ -98,6 +101,9 @@ DocumentVersion *document_version_new(GBytes *bytes, GError **error)
         poppler_page_get_size(page, &version->sizes[i].width,
             &version->sizes[i].height);
         g_object_unref(page);
+        if (!page_size_is_valid(version->sizes[i])) {
+            version->sizes[i] = letter;
+        }
     }
 
     return version;
@@ -238,6 +244,12 @@ GArray *document_version_outline(DocumentVersion *version)
     }
 
     return entries;
+}
+
+static bool page_size_is_valid(PageSize size)
+{
+    return isfinite(size.width) && isfinite(size.height) &&
+        size.width >= 0 && size.height >= 0;
 }
 
 static bool page_in_range(const DocumentVersion *version, int page)

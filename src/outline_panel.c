@@ -156,7 +156,9 @@ static GtkWidget *outline_panel_row_new(const OutlineEntry *entry)
         gtk_box_append(GTK_BOX(box), page);
     }
 
-    gtk_widget_set_margin_start(box, entry->depth * OUTLINE_PANEL_INDENT);
+    gtk_widget_set_margin_start(box,
+        MIN(entry->depth, G_MAXINT16 / OUTLINE_PANEL_INDENT)
+            * OUTLINE_PANEL_INDENT);
 
     return box;
 }

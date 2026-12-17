@@ -9,6 +9,7 @@
 #define SCALE_EPSILON 1e-6
 #define PREFETCH_PAGES 1
 #define LINK_NUMBER_FONT_SIZE 12
+#define RENDERER_MAX_PAGE_AREA (1 << 25)
 
 /* A scale of 0 means none, since real scales are > 0 */
 typedef struct {
@@ -267,20 +268,21 @@ static void renderer_want_pages(Renderer *renderer, int wanted_from,
     }
 }
 
-/*
- * `scale` with the device scale lowered where the page would pass
- * RENDERER_MAX_PAGE_PIXELS at it, but not below 1.
- */
 static RenderScale renderer_page_scale(const Renderer *renderer, int page,
     RenderScale scale)
 {
     double width, height;
     document_version_page_size(renderer->version, page, &width, &height);
     const double largest_side = scale.scale * MAX(width, height);
+    const double area = scale.scale * width * scale.scale * height;
 
     if (largest_side * scale.device_scale > RENDERER_MAX_PAGE_PIXELS) {
         scale.device_scale = MIN(scale.device_scale,
             MAX(1.0, RENDERER_MAX_PAGE_PIXELS / largest_side));
+    }
+    if (area * scale.device_scale * scale.device_scale >
+        RENDERER_MAX_PAGE_AREA) {
+        scale.device_scale = sqrt(RENDERER_MAX_PAGE_AREA / area);
     }
 
     return scale;

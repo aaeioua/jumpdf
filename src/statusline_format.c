@@ -16,7 +16,7 @@ static gchar *statusline_component_format(StatuslineComponent component,
     case STATUSLINE_COMPONENT_CENTER_MODE:
         return state->center_mode ? g_strdup("Center") : NULL;
     case STATUSLINE_COMPONENT_SCALE:
-        return g_strdup_printf("%d%%", (int)round(state->scale * 100));
+        return g_strdup_printf("%.0f%%", round(state->scale * 100));
     case STATUSLINE_COMPONENT_MARK_SELECTION:
         return g_strdup_printf("%u:%u", state->group + 1, state->mark + 1);
     case STATUSLINE_COMPONENT_PENDING_KEYS:
