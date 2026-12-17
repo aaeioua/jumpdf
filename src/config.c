@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <math.h>
 #include <stdlib.h>
 
@@ -138,14 +139,19 @@ void config_load(Config *config)
 
     config_file_path = g_build_filename(g_get_user_config_dir(), APP_NAME_STR, "config.toml", NULL);
     fp = fopen(config_file_path, "r");
-    g_free(config_file_path);
 
     if (fp) {
         config_parse(config, fp);
         fclose(fp);
     } else {
+        if (errno != ENOENT) {
+            g_printerr("Error opening config file %s: %s\n\tUsing default values.\n",
+                config_file_path, g_strerror(errno));
+        }
         config_load_default(config);
     }
+
+    g_free(config_file_path);
 }
 
 void config_load_default(Config *config)

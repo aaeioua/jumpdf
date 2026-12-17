@@ -42,7 +42,8 @@ jobs:
           apt-get install -y --no-install-recommends \
             gcc libc6-dev meson pkg-config gettext \
             libgtk-4-dev libpoppler-glib-dev libsqlite3-dev \
-            desktop-file-utils appstream
+            desktop-file-utils appstream locales
+          locale-gen de_DE.UTF-8
       - name: Check that meson.build, the metainfo and the spec have the same version
         run: python3 .github/scripts/release_info.py check
       - name: Build
@@ -66,7 +67,8 @@ jobs:
           apt-get install -y --no-install-recommends \
             clang libclang-rt-dev llvm libc6-dev meson pkg-config gettext \
             libgtk-4-dev libpoppler-glib-dev libsqlite3-dev \
-            desktop-file-utils
+            desktop-file-utils locales
+          locale-gen de_DE.UTF-8
       - name: Build
         env:
           CC: clang
