@@ -11,8 +11,9 @@
 #include "open_documents.h"
 #include "window_state.h"
 
-static void present_if_opened(App *app, Window *win, gboolean opened,
-    GError *error);
+static gboolean open_file_in_new_window(App *app, GFile *file,
+    GError **error);
+static gboolean present_if_opened(App *app, Window *win, gboolean opened);
 static void track_window_state(App *app, GtkWindow *win);
 static void on_window_state_changed(GObject *win, GParamSpec *pspec,
     gpointer user_data);
@@ -123,23 +124,38 @@ static void app_finalize(GObject *object)
 
 static void app_activate(GApplication *app)
 {
-    app_open_file_chooser(JUMPDF_APP(app));
+    app_open_file_chooser(JUMPDF_APP(app), NULL);
 }
 
-static void app_open(GApplication *application, GFile **files, int n_files,
-    const char *hint)
+static int app_command_line(GApplication *application,
+    GApplicationCommandLine *cmdline)
 {
-    UNUSED(hint);
-
     App *app = JUMPDF_APP(application);
+    int argc;
+    gchar **argv = g_application_command_line_get_arguments(cmdline, &argc);
+    int status = 0;
 
-    for (int i = 0; i < n_files; i++) {
-        GError *error = NULL;
-        Window *win = window_new(app, app->documents);
-        gboolean opened = window_open(win, files[i], &error);
-
-        present_if_opened(app, win, opened, error);
+    if (argc < 2) {
+        g_application_activate(application);
     }
+
+    for (int i = 1; i < argc; i++) {
+        GError *error = NULL;
+        GFile *file = g_application_command_line_create_file_for_arg(cmdline,
+            argv[i]);
+
+        if (!open_file_in_new_window(app, file, &error)) {
+            g_application_command_line_printerr(cmdline,
+                "Error opening document: %s\n", error->message);
+            g_error_free(error);
+            status = 1;
+        }
+        g_object_unref(file);
+    }
+
+    g_strfreev(argv);
+
+    return status;
 }
 
 static void app_window_removed(GtkApplication *application,
@@ -157,17 +173,17 @@ static void app_class_init(AppClass *class)
     G_APPLICATION_CLASS(class)->startup = app_startup;
     G_APPLICATION_CLASS(class)->shutdown = app_shutdown;
     G_APPLICATION_CLASS(class)->activate = app_activate;
-    G_APPLICATION_CLASS(class)->open = app_open;
+    G_APPLICATION_CLASS(class)->command_line = app_command_line;
     GTK_APPLICATION_CLASS(class)->window_removed = app_window_removed;
 }
 
 App *app_new(void)
 {
     return g_object_new(APP_TYPE, "application-id", APP_ID_STR, "flags",
-        G_APPLICATION_HANDLES_OPEN, NULL);
+        G_APPLICATION_HANDLES_COMMAND_LINE, NULL);
 }
 
-void app_open_file_chooser(App *app)
+void app_open_file_chooser(App *app, GtkWindow *parent)
 {
     GtkFileDialog *file_dialog = gtk_file_dialog_new();
     gchar *initial_folder_path = expand_path(g_config->file_chooser_initial_folder_path);
@@ -179,30 +195,40 @@ void app_open_file_chooser(App *app)
     g_object_unref(initial_folder);
 
     g_application_hold(G_APPLICATION(app));
-    gtk_file_dialog_open_multiple(file_dialog, NULL, NULL, (GAsyncReadyCallback)on_file_dialog_response, app);
+    gtk_file_dialog_open_multiple(file_dialog, parent, NULL, (GAsyncReadyCallback)on_file_dialog_response, app);
 }
 
 void app_open_group_window(App *app, Window *opener, unsigned int group_i)
 {
     GError *error = NULL;
     Window *win = window_new(app, app->documents);
-    gboolean opened = window_open_group(win, opener, group_i, &error);
 
-    present_if_opened(app, win, opened, error);
-}
-
-static void present_if_opened(App *app, Window *win, gboolean opened,
-    GError *error)
-{
-    if (!opened) {
+    if (!present_if_opened(app, win,
+            window_open_group(win, opener, group_i, &error))) {
         g_printerr("Error opening document: %s\n", error->message);
         g_error_free(error);
+    }
+}
+
+static gboolean open_file_in_new_window(App *app, GFile *file,
+    GError **error)
+{
+    Window *win = window_new(app, app->documents);
+
+    return present_if_opened(app, win, window_open(win, file, error));
+}
+
+static gboolean present_if_opened(App *app, Window *win, gboolean opened)
+{
+    if (!opened) {
         gtk_window_destroy(GTK_WINDOW(win));
-        return;
+        return FALSE;
     }
 
     track_window_state(app, GTK_WINDOW(win));
     gtk_window_present(GTK_WINDOW(win));
+
+    return TRUE;
 }
 
 static void track_window_state(App *app, GtkWindow *win)
@@ -262,30 +288,30 @@ static void on_file_dialog_response(GObject *source_object, GAsyncResult *res, g
     GtkFileDialog *dialog = GTK_FILE_DIALOG(source_object);
     GError *error = NULL;
     GListModel *files_model = gtk_file_dialog_open_multiple_finish(dialog, res, &error);
-    GApplication *app = G_APPLICATION(user_data);
-    int n_files = 0;
-    GFile **file_array = NULL;
+    App *app = JUMPDF_APP(user_data);
 
     if (error != NULL) {
-        g_printerr("Error opening files: %s\n", error->message);
+        if (!g_error_matches(error, GTK_DIALOG_ERROR,
+                GTK_DIALOG_ERROR_DISMISSED)) {
+            g_printerr("Error opening files: %s\n", error->message);
+        }
         g_error_free(error);
     } else if (files_model != NULL) {
-        n_files = g_list_model_get_n_items(files_model);
-        file_array = g_new(GFile *, n_files);
-        for (int i = 0; i < n_files; i++) {
-            file_array[i] = G_FILE(g_list_model_get_item(files_model, i));
-        }
+        guint n_files = g_list_model_get_n_items(files_model);
 
-        app_open(app, file_array, n_files, NULL);
+        for (guint i = 0; i < n_files; i++) {
+            GFile *file = g_list_model_get_item(files_model, i);
 
-        for (int i = 0; i < n_files; i++) {
-            g_object_unref(file_array[i]);
+            if (!open_file_in_new_window(app, file, &error)) {
+                g_printerr("Error opening document: %s\n", error->message);
+                g_clear_error(&error);
+            }
+            g_object_unref(file);
         }
-        g_free(file_array);
 
         g_object_unref(files_model);
     }
 
     g_object_unref(dialog);
-    g_application_release(app);
+    g_application_release(G_APPLICATION(app));
 }

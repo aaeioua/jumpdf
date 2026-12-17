@@ -11,6 +11,6 @@ int app_run(int argc, char *argv[]);
 
 App *app_new(void);
 
-void app_open_file_chooser(App *app);
+void app_open_file_chooser(App *app, GtkWindow *parent);
 /* Opens `opener`'s document in a new window on Group `group_i` */
 void app_open_group_window(App *app, Window *opener, unsigned int group_i);

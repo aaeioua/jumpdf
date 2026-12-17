@@ -384,7 +384,7 @@ static void window_handle_request(Window *win, ViewerRequest request,
         window_show_help_dialog(win);
         break;
     case VIEWER_REQUEST_OPEN_FILE:
-        app_open_file_chooser(win->app);
+        app_open_file_chooser(win->app, GTK_WINDOW(win));
         break;
     case VIEWER_REQUEST_RELOAD:
         open_documents_reload(win->documents, win->viewer);
