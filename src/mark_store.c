@@ -372,11 +372,17 @@ static gboolean migrate_locked(sqlite3 *db, const char *path, GError **error)
     return exec(db, SET_VERSION_SQL, error);
 }
 
-/* Reads the schema version, refusing one from a newer jumpdf */
+/* Reads the schema version, refusing one that this jumpdf doesn't know */
 static gboolean read_supported_version(sqlite3 *db, int *version,
     GError **error)
 {
     if (!query_int(db, "PRAGMA user_version;", NULL, version, error)) {
+        return FALSE;
+    }
+
+    if (*version < 0) {
+        g_set_error(error, mark_store_error_quark(), 0,
+            "not written by jumpdf (schema version %d)", *version);
         return FALSE;
     }
 
@@ -616,7 +622,8 @@ static gboolean load_marks(MarkStore *store, const char *uri,
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         unsigned int group_i, mark_i;
         if (!index_column(stmt, 0, NUM_GROUPS, &group_i) ||
-            !index_column(stmt, 1, NUM_MARKS, &mark_i)) {
+            !index_column(stmt, 1, NUM_MARKS, &mark_i) ||
+            groups[group_i]->marks[mark_i] != NULL) {
             continue;
         }
 

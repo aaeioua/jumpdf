@@ -84,11 +84,6 @@ void viewport_fit_height(const Viewport *viewport, ViewerCursor *mark);
 void viewport_goto_page(const Viewport *viewport, ViewerCursor *mark, int page);
 void viewport_turn_pages(const Viewport *viewport, ViewerCursor *mark,
     int pages);
-/*
- * Fits the page's height, then puts the destination line at the view's top,
- * or centres the page without one. `top` is measured from the top of the
- * page; one at or above the top (<= 0) counts as none.
- */
 void viewport_goto_dest(const Viewport *viewport, ViewerCursor *mark,
     int page, bool has_top, double top);
 /* On: moves the Mark to the page at the view's centre */

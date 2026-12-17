@@ -222,8 +222,8 @@ void viewport_fit_width(const Viewport *viewport, ViewerCursor *mark)
     ViewportLayout layout = viewport_layout(viewport, mark);
     if (viewport->view_width > 0 && layout.max_page_width > 0) {
         mark->scale = viewport->view_width / layout.max_page_width;
+        mark->x_offset = 0;
     }
-    mark->x_offset = 0;
     bring_into_range(viewport, mark);
 }
 
@@ -237,8 +237,8 @@ void viewport_fit_height(const Viewport *viewport, ViewerCursor *mark)
         mark->current_page);
     if (viewport->view_height > 0 && page.height > 0) {
         mark->scale = viewport->view_height / page.height;
+        mark->x_offset = 0;
     }
-    mark->x_offset = 0;
     bring_into_range(viewport, mark);
 }
 
@@ -252,9 +252,10 @@ void viewport_goto_page(const Viewport *viewport, ViewerCursor *mark, int page)
 void viewport_turn_pages(const Viewport *viewport, ViewerCursor *mark,
     int pages)
 {
-    const int page = mark->current_page + pages;
+    const int last = viewport->n_pages - 1;
+
     viewport_goto_page(viewport, mark,
-        CLAMP(page, 0, viewport->n_pages - 1));
+        mark->current_page + CLAMP(pages, -last, last));
 }
 
 void viewport_toggle_slide_mode(const Viewport *viewport, ViewerCursor *mark)

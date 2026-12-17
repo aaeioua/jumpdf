@@ -294,7 +294,7 @@ static int settings_int(const toml_table_t *settings, const char *key,
     }
 
     datum = toml_int_in(settings, key);
-    if (!datum.ok) {
+    if (!datum.ok || datum.u.i < G_MININT || datum.u.i > G_MAXINT) {
         g_printerr("Error parsing \"%s\". Using default value.\n", key);
         return fallback;
     }

@@ -714,6 +714,9 @@ static void test_bad_stored_values_come_back_cleaned(TestDir *t,
         "INSERT INTO mark_group VALUES ('" URI_A "', 9, 6, 6);"
         "INSERT INTO mark VALUES ('" URI_A "', 0, 2, 3, 4.0, 5.0, 1.5,"
         "    1, 1, 1);"
+        /* Reads as Mark 0:2 again: skipped */
+        "INSERT INTO mark VALUES ('" URI_A "', 0, 2.5, 9, 0.0, 0.0, 1.0,"
+        "    0, 0, 0);"
         "INSERT INTO mark VALUES ('" URI_A "', 8, 8, -5, 9e999, -9e999, 0.0,"
         "    1, 0, 0);"
         "INSERT INTO mark VALUES ('" URI_A "', 8, 0, 7, 1.0, 2.0, -2.0,"
@@ -1054,14 +1057,13 @@ static void test_failed_v0_migration_leaves_file(TestDir *t,
     g_free(counts);
 }
 
-static void test_newer_schema_is_refused(TestDir *t, gconstpointer data)
+static void assert_schema_is_refused(TestDir *t, const char *set_version)
 {
-    (void)data;
     sqlite3 *db = raw_open(t->path);
     raw_exec(db,
         "CREATE TABLE from_the_future (x INTEGER);"
-        "INSERT INTO from_the_future VALUES (42);"
-        "PRAGMA user_version = 4;");
+        "INSERT INTO from_the_future VALUES (42);");
+    raw_exec(db, set_version);
     raw_close(db);
     GBytes *before = file_bytes(t->path);
 
@@ -1073,6 +1075,18 @@ static void test_newer_schema_is_refused(TestDir *t, gconstpointer data)
 
     g_free(others);
     g_bytes_unref(before);
+}
+
+static void test_newer_schema_is_refused(TestDir *t, gconstpointer data)
+{
+    (void)data;
+    assert_schema_is_refused(t, "PRAGMA user_version = 4;");
+}
+
+static void test_negative_schema_is_refused(TestDir *t, gconstpointer data)
+{
+    (void)data;
+    assert_schema_is_refused(t, "PRAGMA user_version = -1;");
 }
 
 static void test_existing_backup_is_kept(TestDir *t, gconstpointer data)
@@ -1425,6 +1439,8 @@ int main(int argc, char *argv[])
         test_failed_v0_migration_leaves_file);
     ADD("/mark-store/migration/newer-schema-is-refused",
         test_newer_schema_is_refused);
+    ADD("/mark-store/migration/negative-schema-is-refused",
+        test_negative_schema_is_refused);
     ADD("/mark-store/migration/interrupted-backup-is-replaced",
         test_interrupted_backup_is_replaced);
     ADD("/mark-store/migration/failed-backup-leaves-none",
