@@ -57,6 +57,7 @@ sudo dnf install jumpdf
 Build dependencies:
 
 - `meson` (>= 1.3.0)
+- `gettext`
 
 Required:
 
@@ -74,7 +75,7 @@ meson install -C release
 #### Uninstall
 
 ```sh
-ninja uninstall -C release
+sudo ninja -C release uninstall
 ```
 
 #### Test
