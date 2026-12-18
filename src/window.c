@@ -1,6 +1,6 @@
 #define _GNU_SOURCE
+#include <math.h>
 #include <stdio.h>
-#include <cairo.h>
 #include <gtk/gtk.h>
 #include <stdbool.h>
 
@@ -39,10 +39,14 @@ static void on_resize(GtkDrawingArea *area, int width, int height,
 static void on_view_realize(GtkWidget *view, gpointer user_data);
 static void on_scale_changed(GdkSurface *surface, GParamSpec *pspec,
                              gpointer user_data);
-static void draw_function(GtkDrawingArea *area, cairo_t *cr, int width,
-                          int height, gpointer user_data);
+static GType page_view_get_type(void);
+static void snap_to_device_pixel(GtkWidget *widget, GtkSnapshot *snapshot);
+static gboolean window_upload_tile(gpointer user_data);
 static void on_search_entry_activate(GtkEntry *entry, gpointer user_data);
 static gboolean on_search_window_key_press(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer user_data);
+
+typedef GtkDrawingArea PageView;
+typedef GtkDrawingAreaClass PageViewClass;
 
 struct _Window {
     // TODO: Breakdown into separate structs
@@ -68,9 +72,11 @@ struct _Window {
     App *app;
     OpenDocuments *documents;
     Viewer *viewer;
+    guint upload_idle_id;
 };
 
 G_DEFINE_TYPE(Window, window, GTK_TYPE_APPLICATION_WINDOW)
+G_DEFINE_TYPE(PageView, page_view, GTK_TYPE_DRAWING_AREA)
 
 static void window_init(Window *win)
 {
@@ -93,11 +99,9 @@ static void window_init(Window *win)
     gtk_widget_add_controller(GTK_WIDGET(win),
         GTK_EVENT_CONTROLLER(win->scroll_controller));
 
-    win->view = gtk_drawing_area_new();
+    win->view = g_object_new(page_view_get_type(), NULL);
     gtk_widget_set_hexpand(win->view, TRUE);
     gtk_widget_set_vexpand(win->view, TRUE);
-    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(win->view), draw_function,
-        win, NULL);
     g_signal_connect(win->view, "resize", G_CALLBACK(on_resize), win);
     g_signal_connect(win->view, "realize", G_CALLBACK(on_view_realize), win);
 
@@ -137,6 +141,8 @@ static void window_init(Window *win)
 static void window_dispose(GObject *object)
 {
     Window *win = (Window *)object;
+
+    g_clear_handle_id(&win->upload_idle_id, g_source_remove);
 
     if (win->search_window != NULL) {
         gtk_window_destroy(GTK_WINDOW(win->search_window));
@@ -490,16 +496,67 @@ static void on_scale_changed(GdkSurface *surface, GParamSpec *pspec,
         gdk_surface_get_scale(surface)));
 }
 
-static void draw_function(GtkDrawingArea *area, cairo_t *cr, int width,
-    int height, gpointer user_data)
+static void page_view_init(PageView *view)
 {
-    UNUSED(area);
-    UNUSED(width);
-    UNUSED(height);
+    gtk_widget_set_overflow(GTK_WIDGET(view), GTK_OVERFLOW_HIDDEN);
+}
 
-    Window *win = (Window *)user_data;
+static void page_view_snapshot(GtkWidget *view, GtkSnapshot *snapshot)
+{
+    Window *win = (Window *)gtk_widget_get_root(view);
 
-    viewer_draw(win->viewer, cr);
+    gtk_snapshot_save(snapshot);
+    snap_to_device_pixel(view, snapshot);
+    viewer_draw(win->viewer, snapshot, gtk_widget_get_pango_context(view));
+    gtk_snapshot_restore(snapshot);
+
+    if (win->upload_idle_id == 0) {
+        win->upload_idle_id = g_idle_add_full(G_PRIORITY_LOW,
+            window_upload_tile, win, NULL);
+    }
+}
+
+/*
+ * At a fractional display scale GTK can place a widget's corner inside a
+ * device pixel. Page tiles that meet inside one let the background through.
+ */
+static void snap_to_device_pixel(GtkWidget *widget, GtkSnapshot *snapshot)
+{
+    GtkNative *native = gtk_widget_get_native(widget);
+    const double scale =
+        gdk_surface_get_scale(gtk_native_get_surface(native));
+    graphene_point_t corner;
+    double surface_x, surface_y;
+
+    if (!gtk_widget_compute_point(widget, GTK_WIDGET(native),
+            graphene_point_zero(), &corner)) {
+        return;
+    }
+    gtk_native_get_surface_transform(native, &surface_x, &surface_y);
+
+    const double x = surface_x + corner.x;
+    const double y = surface_y + corner.y;
+    gtk_snapshot_translate(snapshot, &GRAPHENE_POINT_INIT(
+        round(x * scale) / scale - x, round(y * scale) / scale - y));
+}
+
+static void page_view_class_init(PageViewClass *class)
+{
+    GTK_WIDGET_CLASS(class)->snapshot = page_view_snapshot;
+}
+
+static gboolean window_upload_tile(gpointer user_data)
+{
+    Window *win = user_data;
+    GskRenderer *gsk = gtk_native_get_renderer(GTK_NATIVE(win));
+
+    if (gsk != NULL && viewer_upload_tile(win->viewer, gsk)) {
+        return G_SOURCE_CONTINUE;
+    }
+
+    win->upload_idle_id = 0;
+
+    return G_SOURCE_REMOVE;
 }
 
 static void on_search_entry_activate(GtkEntry *entry, gpointer user_data) {

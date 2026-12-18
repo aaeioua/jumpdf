@@ -13,6 +13,7 @@ lib_sources = [
     'open_documents.c',
     'viewer.c',
     'renderer.c',
+    'page_image.c',
     'input.c',
     'keymap.c',
     'document_version.c',

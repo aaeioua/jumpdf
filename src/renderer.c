@@ -3,12 +3,16 @@
 #include <math.h>
 
 #include "document_version.h"
+#include "page_image.h"
 #include "search.h"
 #include "viewport.h"
 
 #define SCALE_EPSILON 1e-6
 #define PREFETCH_PAGES 1
+#define PLACEHOLDER_FONT_SIZE 32
 #define LINK_NUMBER_FONT_SIZE 12
+#define LINK_NUMBER_OUTLINE 2
+#define CAIRO_DEFAULT_MITER_LIMIT 10
 #define RENDERER_MAX_PAGE_AREA (1 << 25)
 
 /* A scale of 0 means none, since real scales are > 0 */
@@ -19,13 +23,8 @@ typedef struct {
 
 typedef struct {
     GMutex mutex;
-    /* The last render published, at surface_scale; NULL if none */
-    cairo_surface_t *surface;
-    /*
-     * None for a surface taken from another renderer's version of the
-     * document, which is old at every scale
-     */
-    RenderScale surface_scale;
+    cairo_surface_t *new_surface;
+    RenderScale rendered_scale;
     /* None while the page is not wanted */
     RenderScale wanted_scale;
     RenderScale failed_scale;
@@ -36,6 +35,8 @@ typedef struct {
 
 /* What one draw paints */
 typedef struct {
+    GtkSnapshot *snapshot;
+    PangoContext *pango;
     const Viewport *viewport;
     const ViewerCursor *mark;
     Search *search;
@@ -61,25 +62,36 @@ struct Renderer {
     guint notice_id;
 
     RendererPageState *page_states;
+    PageImage **images;
     int page_count;
     /* The pages the last draw wanted; -1 before the first */
     int last_wanted_from;
     int last_wanted_to;
+    int last_shown_from;
 };
+
+static const GdkRGBA black = { 0, 0, 0, 1 };
+static const GdkRGBA white = { 1, 1, 1, 1 };
+static const GdkRGBA red = { 1, 0, 0, 1 };
+static const GdkRGBA highlight_green = { 0, 1, 0, 0.5 };
 
 static void renderer_want_pages(Renderer *renderer, int wanted_from,
     int wanted_to, RenderScale scale);
 static RenderScale renderer_page_scale(const Renderer *renderer, int page,
     RenderScale scale);
-static void renderer_drop_page(RendererPageState *page_state);
-static gboolean renderer_draw_page(Renderer *renderer, cairo_t *cr,
+static void renderer_drop_page(Renderer *renderer, int page_idx);
+static const PageImage *renderer_update_image(Renderer *renderer,
+    int page_idx, cairo_surface_t *new_surface);
+static gboolean renderer_draw_page(Renderer *renderer,
     const RendererFrame *frame, int page_idx);
-static void draw_page_surface(cairo_t *cr, const ViewportRect *rect,
-    cairo_surface_t *surface, gboolean current);
-static void renderer_draw_highlights(cairo_t *cr, const ViewportRect *rect,
-    double scale, const PageRect *rects, guint n_rects);
-static void renderer_draw_link_numbers(cairo_t *cr, const Viewport *viewport,
+static ViewportRect unscaled_image_rect(const ViewportRect *rect,
+    const PageImage *image, double device_scale);
+static void draw_highlights(const RendererFrame *frame,
+    const ViewportRect *rect, const PageRect *rects, guint n_rects);
+static void draw_link_numbers(const RendererFrame *frame,
     const GArray *link_numbers);
+static gboolean renderer_upload_page_tile(Renderer *renderer, int page_idx,
+    GskRenderer *gsk);
 static gboolean renderer_request_page(Renderer *renderer, int page_idx);
 static gboolean renderer_page_settled_locked(
     const RendererPageState *page_state);
@@ -91,8 +103,13 @@ static void render_job_free(RenderJob *job);
 static void renderer_push_job(Renderer *renderer, RenderJob *job);
 static void render_page_async(gpointer data, gpointer user_data);
 static gboolean render_job_current_locked(const RenderJob *job);
-static void draw_loading_page(cairo_t *cr, const ViewportRect *rect,
-    const char *text);
+static void draw_placeholder(const RendererFrame *frame,
+    const ViewportRect *rect, const char *text);
+static PangoLayout *text_layout(const RendererFrame *frame, const char *text,
+    int font_size, PangoRectangle *ink);
+static void draw_rect(const RendererFrame *frame, const GdkRGBA *color,
+    double x, double y, double width, double height);
+static GdkRGBA shown_color(const RendererFrame *frame, const GdkRGBA *color);
 static void renderer_schedule_notice(Renderer *renderer);
 static gboolean renderer_give_notice(gpointer data);
 
@@ -109,6 +126,7 @@ Renderer *renderer_new(DocumentVersion *version, RendererNotify notify,
 
     renderer->page_count = document_version_n_pages(version);
     renderer->page_states = g_new0(RendererPageState, renderer->page_count);
+    renderer->images = g_new0(PageImage *, renderer->page_count);
     for (int i = 0; i < renderer->page_count; i++) {
         g_mutex_init(&renderer->page_states[i].mutex);
     }
@@ -148,10 +166,12 @@ void renderer_destroy(Renderer *renderer)
 
     for (int i = 0; i < renderer->page_count; i++) {
         RendererPageState *page_state = &renderer->page_states[i];
-        g_clear_pointer(&page_state->surface, cairo_surface_destroy);
+        g_clear_pointer(&page_state->new_surface, cairo_surface_destroy);
         g_mutex_clear(&page_state->mutex);
+        g_clear_pointer(&renderer->images[i], page_image_free);
     }
     g_free(renderer->page_states);
+    g_free(renderer->images);
 
     g_mutex_clear(&renderer->pool_mutex);
     g_free(renderer);
@@ -169,17 +189,15 @@ void renderer_take_surfaces(Renderer *to, Renderer *from)
 
     for (int i = from->last_wanted_from; i <= last; i++) {
         RendererPageState *from_state = &from->page_states[i];
-        RendererPageState *to_state = &to->page_states[i];
 
         g_mutex_lock(&from_state->mutex);
-        cairo_surface_t *surface = g_steal_pointer(&from_state->surface);
-        from_state->surface_scale = (RenderScale){0};
+        cairo_surface_t *new_surface =
+            g_steal_pointer(&from_state->new_surface);
+        from_state->rendered_scale = (RenderScale){0};
         g_mutex_unlock(&from_state->mutex);
 
-        g_mutex_lock(&to_state->mutex);
-        to_state->surface = surface;
-        to_state->surface_scale = (RenderScale){0};
-        g_mutex_unlock(&to_state->mutex);
+        renderer_update_image(from, i, new_surface);
+        to->images[i] = g_steal_pointer(&from->images[i]);
     }
 
     /* So `to`'s first draw drops the taken pages it doesn't want */
@@ -187,11 +205,13 @@ void renderer_take_surfaces(Renderer *to, Renderer *from)
     to->last_wanted_to = last;
 }
 
-gboolean renderer_draw(Renderer *renderer, cairo_t *cr,
-    const Viewport *viewport, const ViewerCursor *mark, Search *search,
-    const GArray *link_numbers)
+gboolean renderer_draw(Renderer *renderer, GtkSnapshot *snapshot,
+    PangoContext *pango, const Viewport *viewport, const ViewerCursor *mark,
+    Search *search, const GArray *link_numbers)
 {
     const RendererFrame frame = {
+        .snapshot = snapshot,
+        .pango = pango,
         .viewport = viewport,
         .mark = mark,
         .search = search,
@@ -209,23 +229,19 @@ gboolean renderer_draw(Renderer *renderer, cairo_t *cr,
 
     renderer_want_pages(renderer, wanted_from, wanted_to, scale);
 
+    renderer->last_shown_from = layout.from;
+
     if (mark->dark_mode) {
-        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-        cairo_paint(cr);
+        const ViewportSize view = viewport_get_view_size(viewport);
+        draw_rect(&frame, &white, 0, 0, view.width, view.height);
     }
 
     for (int i = layout.from; i <= layout.to; i++) {
-        settled &= renderer_draw_page(renderer, cr, &frame, i);
+        settled &= renderer_draw_page(renderer, &frame, i);
     }
 
     if (link_numbers != NULL) {
-        renderer_draw_link_numbers(cr, viewport, link_numbers);
-    }
-
-    if (mark->dark_mode) {
-        cairo_set_operator(cr, CAIRO_OPERATOR_DIFFERENCE);
-        cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
-        cairo_paint(cr);
+        draw_link_numbers(&frame, link_numbers);
     }
 
     for (int i = layout.from; i <= layout.to; i++) {
@@ -241,6 +257,28 @@ gboolean renderer_draw(Renderer *renderer, cairo_t *cr,
     return settled;
 }
 
+gboolean renderer_upload_tile(Renderer *renderer, GskRenderer *gsk)
+{
+    if (renderer->last_wanted_from == -1) {
+        return FALSE;
+    }
+
+    for (int i = renderer->last_shown_from; i <= renderer->last_wanted_to;
+         i++) {
+        if (renderer_upload_page_tile(renderer, i, gsk)) {
+            return TRUE;
+        }
+    }
+    for (int i = renderer->last_shown_from - 1;
+         i >= renderer->last_wanted_from; i--) {
+        if (renderer_upload_page_tile(renderer, i, gsk)) {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
 /*
  * Drops the pages the last draw wanted that this one doesn't, and makes
  * each page in [wanted_from, wanted_to] want `scale`
@@ -252,7 +290,7 @@ static void renderer_want_pages(Renderer *renderer, int wanted_from,
         for (int i = renderer->last_wanted_from;
              i <= renderer->last_wanted_to; i++) {
             if (i < wanted_from || i > wanted_to) {
-                renderer_drop_page(&renderer->page_states[i]);
+                renderer_drop_page(renderer, i);
             }
         }
     }
@@ -288,24 +326,40 @@ static RenderScale renderer_page_scale(const Renderer *renderer, int page,
     return scale;
 }
 
-static void renderer_drop_page(RendererPageState *page_state)
+static void renderer_drop_page(Renderer *renderer, int page_idx)
 {
+    RendererPageState *page_state = &renderer->page_states[page_idx];
+
     g_mutex_lock(&page_state->mutex);
     page_state->generation++;
     page_state->wanted_scale = (RenderScale){0};
     page_state->failed_scale = (RenderScale){0};
-    g_clear_pointer(&page_state->surface, cairo_surface_destroy);
-    page_state->surface_scale = (RenderScale){0};
+    page_state->rendered_scale = (RenderScale){0};
+    g_clear_pointer(&page_state->new_surface, cairo_surface_destroy);
     g_mutex_unlock(&page_state->mutex);
+
+    g_clear_pointer(&renderer->images[page_idx], page_image_free);
+}
+
+static const PageImage *renderer_update_image(Renderer *renderer,
+    int page_idx, cairo_surface_t *new_surface)
+{
+    PageImage **image = &renderer->images[page_idx];
+
+    if (new_surface != NULL) {
+        g_clear_pointer(image, page_image_free);
+        *image = page_image_new(new_surface);
+    }
+
+    return *image;
 }
 
 /* Paints the page and returns whether it was settled when painted */
-static gboolean renderer_draw_page(Renderer *renderer, cairo_t *cr,
+static gboolean renderer_draw_page(Renderer *renderer,
     const RendererFrame *frame, int page_idx)
 {
-    const ViewportLayout *layout = &frame->layout;
     const ViewportRect rect = viewport_layout_page_rect(frame->viewport,
-        layout, page_idx);
+        &frame->layout, page_idx);
 
     const PageRect *matches;
     guint n_matches;
@@ -314,118 +368,113 @@ static gboolean renderer_draw_page(Renderer *renderer, cairo_t *cr,
 
     RendererPageState *page_state = &renderer->page_states[page_idx];
     g_mutex_lock(&page_state->mutex);
-    const gboolean has_surface = page_state->surface != NULL;
+    cairo_surface_t *new_surface = g_steal_pointer(&page_state->new_surface);
     const gboolean failed = renderer_failed_locked(page_state);
     const gboolean settled = renderer_page_settled_locked(page_state);
-    if (has_surface) {
-        draw_page_surface(cr, &rect, page_state->surface,
-            scales_equal(page_state->surface_scale,
-                page_state->wanted_scale));
-    }
+    const RenderScale scale = page_state->rendered_scale;
+    const gboolean sharp = scales_equal(scale, page_state->wanted_scale);
     g_mutex_unlock(&page_state->mutex);
 
-    if (!has_surface) {
-        draw_loading_page(cr, &rect, failed ? "Can't render" : "Loading...");
-    } else if (scanned) {
-        renderer_draw_highlights(cr, &rect, layout->scale, matches,
-            n_matches);
+    const PageImage *image = renderer_update_image(renderer, page_idx,
+        new_surface);
+    if (image == NULL) {
+        draw_placeholder(frame, &rect, failed ? "Can't render" : "Loading...");
+    } else {
+        const ViewportRect image_rect = sharp
+            ? unscaled_image_rect(&rect, image, scale.device_scale) : rect;
+        page_image_snapshot(image, frame->snapshot, &image_rect,
+            viewport_get_view_size(frame->viewport),
+            viewport_get_device_scale(frame->viewport),
+            frame->mark->dark_mode);
+        if (scanned) {
+            draw_highlights(frame, &rect, matches, n_matches);
+        }
     }
 
     if (page_idx > 0 && !frame->mark->slide_mode) {
         /* Draw page separator */
-        cairo_save(cr);
-        cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
-        cairo_set_line_width(cr, 1.0);
-        cairo_move_to(cr, rect.x, rect.y);
-        cairo_rel_line_to(cr, rect.width, 0);
-        cairo_stroke(cr);
-        cairo_restore(cr);
+        draw_rect(frame, &black, rect.x, rect.y - 0.5, rect.width, 1);
     }
 
     return settled;
 }
 
-/*
- * A `current` surface was rendered at the scale its page wants; any other is
- * scaled to fill `rect`
- */
-static void draw_page_surface(cairo_t *cr, const ViewportRect *rect,
-    cairo_surface_t *surface, gboolean current)
+static ViewportRect unscaled_image_rect(const ViewportRect *rect,
+    const PageImage *image, double device_scale)
 {
-    if (current) {
-        cairo_set_source_surface(cr, surface, rect->x, rect->y);
-        cairo_paint(cr);
-        return;
-    }
+    const ViewportSize size = page_image_size(image);
 
-    double device_x, device_y;
-    cairo_surface_get_device_scale(surface, &device_x, &device_y);
-    const double width = cairo_image_surface_get_width(surface) / device_x;
-    const double height = cairo_image_surface_get_height(surface) / device_y;
-
-    cairo_save(cr);
-    cairo_rectangle(cr, rect->x, rect->y, rect->width, rect->height);
-    cairo_clip(cr);
-    cairo_translate(cr, rect->x, rect->y);
-    cairo_scale(cr, rect->width / width, rect->height / height);
-    cairo_set_source_surface(cr, surface, 0, 0);
-    cairo_pattern_set_extend(cairo_get_source(cr), CAIRO_EXTEND_PAD);
-    cairo_paint(cr);
-    cairo_restore(cr);
+    return (ViewportRect){
+        .x = rect->x,
+        .y = rect->y,
+        .width = size.width / device_scale,
+        .height = size.height / device_scale,
+    };
 }
 
-static void renderer_draw_highlights(cairo_t *cr, const ViewportRect *rect,
-    double scale, const PageRect *rects, guint n_rects)
+static void draw_highlights(const RendererFrame *frame,
+    const ViewportRect *rect, const PageRect *rects, guint n_rects)
 {
-    if (n_rects == 0) {
-        return;
-    }
+    const double scale = frame->layout.scale;
 
-    cairo_save(cr);
-    cairo_set_source_rgba(cr, 0.0, 1.0, 0.0, 0.5);
     for (guint i = 0; i < n_rects; i++) {
         const PageRect *r = &rects[i];
-        cairo_rectangle(cr, rect->x + r->x1 * scale, rect->y + r->y1 * scale,
-            (r->x2 - r->x1) * scale, (r->y2 - r->y1) * scale);
-        cairo_fill(cr);
+        draw_rect(frame, &highlight_green, rect->x + r->x1 * scale,
+            rect->y + r->y1 * scale, (r->x2 - r->x1) * scale,
+            (r->y2 - r->y1) * scale);
     }
-    cairo_restore(cr);
 }
 
-static void renderer_draw_link_numbers(cairo_t *cr, const Viewport *viewport,
+static void draw_link_numbers(const RendererFrame *frame,
     const GArray *link_numbers)
 {
-    const ViewportSize view = viewport_get_view_size(viewport);
-
-    cairo_save(cr);
-    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL,
-        CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_set_font_size(cr, LINK_NUMBER_FONT_SIZE);
-    cairo_set_line_width(cr, 2.0);
+    const ViewportSize view = viewport_get_view_size(frame->viewport);
+    const GdkRGBA outline = shown_color(frame, &black);
+    const GdkRGBA fill = shown_color(frame, &red);
+    const double miter_reach = LINK_NUMBER_OUTLINE / 2.0 *
+        CAIRO_DEFAULT_MITER_LIMIT;
 
     for (guint i = 0; i < link_numbers->len; i++) {
         const RendererLinkNumber *label = &g_array_index(link_numbers,
             RendererLinkNumber, i);
         char text[16];
-        cairo_text_extents_t extents;
+        PangoRectangle ink;
 
         g_snprintf(text, sizeof(text), "%u", label->number);
-        cairo_text_extents(cr, text, &extents);
+        PangoLayout *layout = text_layout(frame, text, LINK_NUMBER_FONT_SIZE,
+            &ink);
+        const double x = MAX(MIN(label->x, view.width - ink.width), 0);
+        const double y = MAX(MIN(label->y, view.height - ink.height), 0);
 
-        double x = MIN(label->x, view.width - extents.width);
-        double y = MIN(label->y, view.height - extents.height);
-        x = MAX(x, 0);
-        y = MAX(y, 0);
-
-        cairo_move_to(cr, x - extents.x_bearing, y - extents.y_bearing);
-        cairo_text_path(cr, text);
-        cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
+        cairo_t *cr = gtk_snapshot_append_cairo(frame->snapshot,
+            &GRAPHENE_RECT_INIT(x - miter_reach, y - miter_reach,
+                ink.width + 2 * miter_reach, ink.height + 2 * miter_reach));
+        cairo_move_to(cr, x - ink.x, y - ink.y);
+        pango_cairo_layout_path(cr, layout);
+        cairo_set_line_width(cr, LINK_NUMBER_OUTLINE);
+        gdk_cairo_set_source_rgba(cr, &outline);
         cairo_stroke_preserve(cr);
-        cairo_set_source_rgb(cr, 1.0, 0.0, 0.0);
+        gdk_cairo_set_source_rgba(cr, &fill);
         cairo_fill(cr);
+        cairo_destroy(cr);
+        g_object_unref(layout);
     }
+}
 
-    cairo_restore(cr);
+static gboolean renderer_upload_page_tile(Renderer *renderer, int page_idx,
+    GskRenderer *gsk)
+{
+    RendererPageState *page_state = &renderer->page_states[page_idx];
+
+    g_mutex_lock(&page_state->mutex);
+    cairo_surface_t *new_surface = g_steal_pointer(&page_state->new_surface);
+    const gboolean settled = renderer_page_settled_locked(page_state);
+    g_mutex_unlock(&page_state->mutex);
+
+    renderer_update_image(renderer, page_idx, new_surface);
+
+    return settled && renderer->images[page_idx] != NULL &&
+        page_image_upload_tile(renderer->images[page_idx], gsk);
 }
 
 /*
@@ -459,8 +508,8 @@ static gboolean renderer_request_page(Renderer *renderer, int page_idx)
 static gboolean renderer_page_settled_locked(
     const RendererPageState *page_state)
 {
-    return (page_state->surface != NULL &&
-        scales_equal(page_state->surface_scale, page_state->wanted_scale)) ||
+    return (page_state->rendered_scale.scale > 0 &&
+        scales_equal(page_state->rendered_scale, page_state->wanted_scale)) ||
         renderer_failed_locked(page_state);
 }
 
@@ -540,10 +589,6 @@ static void render_page_async(gpointer data, gpointer user_data)
         page_surface = document_version_render(job->version, job->page,
             scale.scale * scale.device_scale);
     }
-    if (page_surface != NULL) {
-        cairo_surface_set_device_scale(page_surface, scale.device_scale,
-            scale.device_scale);
-    }
 
     gboolean changed = FALSE;
     RenderJob *retry_job = NULL;
@@ -551,9 +596,9 @@ static void render_page_async(gpointer data, gpointer user_data)
     page_state->in_progress = FALSE;
     if (wanted && render_job_current_locked(job)) {
         if (page_surface != NULL) {
-            g_clear_pointer(&page_state->surface, cairo_surface_destroy);
-            page_state->surface = g_steal_pointer(&page_surface);
-            page_state->surface_scale = scale;
+            g_clear_pointer(&page_state->new_surface, cairo_surface_destroy);
+            page_state->new_surface = g_steal_pointer(&page_surface);
+            page_state->rendered_scale = scale;
         } else {
             page_state->failed_scale = scale;
         }
@@ -625,25 +670,57 @@ static gboolean renderer_give_notice(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-static void draw_loading_page(cairo_t *cr, const ViewportRect *rect,
-    const char *text)
+static void draw_placeholder(const RendererFrame *frame,
+    const ViewportRect *rect, const char *text)
 {
-    cairo_save(cr);
-    cairo_rectangle(cr, rect->x, rect->y, rect->width, rect->height);
-    cairo_clip(cr);
-    cairo_set_source_rgb(cr, 1, 1, 1);
-    cairo_paint(cr);
+    const GdkRGBA color = shown_color(frame, &black);
+    PangoRectangle ink;
+    PangoLayout *layout = text_layout(frame, text, PLACEHOLDER_FONT_SIZE,
+        &ink);
 
-    cairo_set_source_rgb(cr, 0, 0, 0);
-    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL,
-        CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_set_font_size(cr, 32);
+    gtk_snapshot_push_clip(frame->snapshot,
+        &GRAPHENE_RECT_INIT(rect->x, rect->y, rect->width, rect->height));
+    draw_rect(frame, &white, rect->x, rect->y, rect->width, rect->height);
+    gtk_snapshot_save(frame->snapshot);
+    gtk_snapshot_translate(frame->snapshot, &GRAPHENE_POINT_INIT(
+        rect->x + (rect->width - ink.width) / 2 - ink.x,
+        rect->y + (rect->height - ink.height) / 2 - ink.y));
+    gtk_snapshot_append_layout(frame->snapshot, layout, &color);
+    gtk_snapshot_restore(frame->snapshot);
+    gtk_snapshot_pop(frame->snapshot);
+    g_object_unref(layout);
+}
 
-    cairo_text_extents_t extents;
-    cairo_text_extents(cr, text, &extents);
-    cairo_move_to(cr,
-        rect->x + (rect->width - extents.width) / 2 - extents.x_bearing,
-        rect->y + (rect->height - extents.height) / 2 - extents.y_bearing);
-    cairo_show_text(cr, text);
-    cairo_restore(cr);
+static PangoLayout *text_layout(const RendererFrame *frame, const char *text,
+    int font_size, PangoRectangle *ink)
+{
+    PangoLayout *layout = pango_layout_new(frame->pango);
+    PangoFontDescription *font = pango_font_description_from_string("Sans");
+
+    pango_font_description_set_absolute_size(font, font_size * PANGO_SCALE);
+    pango_layout_set_font_description(layout, font);
+    pango_font_description_free(font);
+    pango_layout_set_text(layout, text, -1);
+    pango_layout_get_pixel_extents(layout, ink, NULL);
+
+    return layout;
+}
+
+static void draw_rect(const RendererFrame *frame, const GdkRGBA *color,
+    double x, double y, double width, double height)
+{
+    const GdkRGBA shown = shown_color(frame, color);
+
+    gtk_snapshot_append_color(frame->snapshot, &shown,
+        &GRAPHENE_RECT_INIT(x, y, width, height));
+}
+
+static GdkRGBA shown_color(const RendererFrame *frame, const GdkRGBA *color)
+{
+    if (!frame->mark->dark_mode) {
+        return *color;
+    }
+
+    return (GdkRGBA){ 1 - color->red, 1 - color->green, 1 - color->blue,
+        color->alpha };
 }
