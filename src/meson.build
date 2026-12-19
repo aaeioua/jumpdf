@@ -29,6 +29,7 @@ lib_sources = [
 conf_data = configuration_data()
 conf_data.set('app_name', app_name)
 conf_data.set('app_id', app_id)
+conf_data.set('app_version', app_version)
 configure_file(input : 'project_config.h.in',
            output : 'project_config.h',
            configuration : conf_data)

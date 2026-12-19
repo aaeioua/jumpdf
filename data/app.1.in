@@ -14,6 +14,9 @@ is a PDF viewer designed for users who need to frequently jump between different
 .TP
 .B \-h, \-\-help
 Show help message and exit.
+.TP
+.B \-v, \-\-version
+Print the version and exit.
 
 .SH USAGE
 On the desktop, open PDF files with jumpdf or by starting jumpdf and using the file chooser. On the terminal, use the following commands:

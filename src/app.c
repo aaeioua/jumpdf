@@ -122,6 +122,19 @@ static void app_finalize(GObject *object)
     G_OBJECT_CLASS(app_parent_class)->finalize(object);
 }
 
+static int app_handle_local_options(GApplication *application,
+    GVariantDict *options)
+{
+    UNUSED(application);
+
+    if (g_variant_dict_contains(options, "version")) {
+        g_print("%s v%s\n", APP_NAME_STR, APP_VERSION_STR);
+        return 0;
+    }
+
+    return -1;
+}
+
 static void app_activate(GApplication *app)
 {
     app_open_file_chooser(JUMPDF_APP(app), NULL);
@@ -172,6 +185,8 @@ static void app_class_init(AppClass *class)
     G_OBJECT_CLASS(class)->finalize = app_finalize;
     G_APPLICATION_CLASS(class)->startup = app_startup;
     G_APPLICATION_CLASS(class)->shutdown = app_shutdown;
+    G_APPLICATION_CLASS(class)->handle_local_options =
+        app_handle_local_options;
     G_APPLICATION_CLASS(class)->activate = app_activate;
     G_APPLICATION_CLASS(class)->command_line = app_command_line;
     GTK_APPLICATION_CLASS(class)->window_removed = app_window_removed;
@@ -179,8 +194,18 @@ static void app_class_init(AppClass *class)
 
 App *app_new(void)
 {
-    return g_object_new(APP_TYPE, "application-id", APP_ID_STR, "flags",
+    static const GOptionEntry options[] = {
+        {"version", 'v', G_OPTION_FLAG_NONE, G_OPTION_ARG_NONE, NULL,
+            "Print the version", NULL},
+        G_OPTION_ENTRY_NULL
+    };
+    App *app = g_object_new(APP_TYPE, "application-id", APP_ID_STR, "flags",
         G_APPLICATION_HANDLES_COMMAND_LINE, NULL);
+
+    /* Without this call, GLib passes --help to app_command_line as a file */
+    g_application_add_main_option_entries(G_APPLICATION(app), options);
+
+    return app;
 }
 
 void app_open_file_chooser(App *app, GtkWindow *parent)

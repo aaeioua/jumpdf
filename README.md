@@ -12,6 +12,9 @@ Jumpdf is a keyboard-focused PDF viewer for documents where one needs to jump be
   - [Installation](#installation)
     - [Flatpak](#flatpak)
     - [Fedora](#fedora)
+    - [Nix](#nix)
+      - [Run or install](#run-or-install)
+      - [NixOS and Home Manager](#nixos-and-home-manager)
     - [Build](#build)
       - [Dependencies](#dependencies)
       - [Install](#install)
@@ -49,6 +52,50 @@ Install jumpdf from [Copr](https://copr.fedorainfracloud.org/coprs/aaeioua/jumpd
 sudo dnf copr enable aaeioua/jumpdf
 sudo dnf install jumpdf
 ```
+
+### Nix
+
+Use the `main` branch for the latest release, or `dev` for the latest commit (unstable).
+
+#### Run or install
+
+```sh
+# Run without installing
+nix run github:aaeioua/jumpdf/main -- <pdf_file>
+
+# Install into your user profile
+nix profile add github:aaeioua/jumpdf/main
+
+# Update to the latest version of the branch
+nix profile upgrade --refresh jumpdf
+
+# Uninstall
+nix profile remove jumpdf
+```
+
+#### NixOS and Home Manager
+
+Add jumpdf to the inputs of your `flake.nix`:
+
+```nix
+inputs.jumpdf.url = "github:aaeioua/jumpdf/main";
+```
+
+Then add this module to your configuration in your `flake.nix`:
+
+```nix
+(
+  { pkgs, ... }:
+  {
+    nixpkgs.overlays = [ jumpdf.overlays.default ];
+    environment.systemPackages = [ pkgs.jumpdf ];
+  }
+)
+```
+
+For Home Manager, use `home.packages` instead of `environment.systemPackages`. If you set `home-manager.useGlobalPkgs = true`, keep the overlay line in your NixOS configuration and put only `home.packages` in your Home Manager configuration.
+
+To update, run `nix flake update jumpdf` and rebuild.
 
 ### Build
 
