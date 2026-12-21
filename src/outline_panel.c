@@ -17,6 +17,7 @@ struct _OutlinePanel {
     bool rows_built;
 
     GtkWidget *scrolled_window;
+    GtkWidget *viewport;
     GtkWidget *filter;
     GtkWidget *list;
 };
@@ -35,6 +36,8 @@ static void outline_panel_select(OutlinePanel *self, GtkListBoxRow *row);
 static void on_filter_changed(GtkSearchEntry *filter, gpointer user_data);
 static void on_filter_stopped(GtkSearchEntry *filter, gpointer user_data);
 static void on_row_activated(GtkListBox *list, GtkListBoxRow *row,
+    gpointer user_data);
+static void on_row_selected(GtkListBox *list, GtkListBoxRow *row,
     gpointer user_data);
 
 static void outline_panel_init(OutlinePanel *self)
@@ -57,14 +60,19 @@ static void outline_panel_init(OutlinePanel *self)
     gtk_widget_set_hexpand(self->list, TRUE);
     g_signal_connect(self->list, "row-activated",
         G_CALLBACK(on_row_activated), self);
+    g_signal_connect(self->list, "row-selected",
+        G_CALLBACK(on_row_selected), self);
 
     box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_box_append(GTK_BOX(box), self->filter);
     gtk_box_append(GTK_BOX(box), self->list);
 
+    self->viewport = gtk_viewport_new(NULL, NULL);
+    gtk_viewport_set_child(GTK_VIEWPORT(self->viewport), box);
+
     self->scrolled_window = gtk_scrolled_window_new();
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(self->scrolled_window),
-        box);
+        self->viewport);
     gtk_widget_set_parent(self->scrolled_window, GTK_WIDGET(self));
 
     gtk_widget_set_visible(GTK_WIDGET(self), FALSE);
@@ -359,4 +367,17 @@ static void on_row_activated(GtkListBox *list, GtkListBoxRow *row,
 {
     gtk_list_box_select_row(list, row);
     outline_panel_activate(user_data);
+}
+
+static void on_row_selected(GtkListBox *list, GtkListBoxRow *row,
+    gpointer user_data)
+{
+    UNUSED(list);
+
+    OutlinePanel *self = user_data;
+
+    if (row != NULL) {
+        gtk_viewport_scroll_to(GTK_VIEWPORT(self->viewport), GTK_WIDGET(row),
+            NULL);
+    }
 }
