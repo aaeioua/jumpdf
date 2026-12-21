@@ -180,6 +180,21 @@ void viewport_scroll(const Viewport *viewport, ViewerCursor *mark,
     bring_into_range(viewport, mark);
 }
 
+void viewport_scroll_pixels(const Viewport *viewport, ViewerCursor *mark,
+    double dx, double dy)
+{
+    const int steps = viewport->rules.steps;
+    const int page = clamp_page(viewport, mark->current_page);
+    const double width = mark->scale *
+        viewport_layout(viewport, mark).max_page_width;
+    const double height = mark->scale *
+        span_from(viewport, page, mark->y_offset);
+
+    viewport_scroll(viewport, mark,
+        width > 0 ? dx / width * steps : 0,
+        height > 0 ? dy / height * steps : 0);
+}
+
 void viewport_scroll_pages(const Viewport *viewport, ViewerCursor *mark,
     double pages)
 {

@@ -65,6 +65,8 @@ ViewportRect viewport_layout_page_rect(const Viewport *viewport,
 
 void viewport_scroll(const Viewport *viewport, ViewerCursor *mark,
     double dx_steps, double dy_steps);
+void viewport_scroll_pixels(const Viewport *viewport, ViewerCursor *mark,
+    double dx, double dy);
 /* Scrolls `pages` * steps */
 void viewport_scroll_pages(const Viewport *viewport, ViewerCursor *mark,
     double pages);
