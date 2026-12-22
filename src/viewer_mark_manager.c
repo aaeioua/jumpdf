@@ -234,7 +234,13 @@ void group_selection_switch_mark(GroupSelection *selection, unsigned int mark_i)
 
 void group_selection_switch_to_previous_mark(GroupSelection *selection)
 {
-    group_selection_switch_mark(selection, selection_group(selection)->previous_mark);
+    ViewerMarkGroup *group = selection_group(selection);
+
+    if (group->marks[group->previous_mark] == NULL) {
+        return;
+    }
+
+    group_selection_switch_mark(selection, group->previous_mark);
 }
 
 void group_selection_clear_mark(GroupSelection *selection, unsigned int mark_i)

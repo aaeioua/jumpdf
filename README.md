@@ -1,6 +1,6 @@
 # jumpdf
 
-Jumpdf is a keyboard-focused PDF viewer for documents where one needs to jump between different sections of the document frequently.
+jumpdf is a PDF viewer for keyboard-focused, multi-window workflows with auto-updated marks.
 
 ![jumpdf](./data/screenshots/jumpdf.png)
 
@@ -11,33 +11,95 @@ Jumpdf is a keyboard-focused PDF viewer for documents where one needs to jump be
   - [Motivation](#motivation)
   - [Installation](#installation)
     - [Flatpak](#flatpak)
+    - [Fedora](#fedora)
+    - [Nix](#nix)
+      - [Run or install](#run-or-install)
+      - [NixOS and Home Manager](#nixos-and-home-manager)
     - [Build](#build)
       - [Dependencies](#dependencies)
       - [Install](#install)
       - [Uninstall](#uninstall)
+      - [Test](#test)
   - [Usage](#usage)
     - [Keybindings](#keybindings)
     - [Configuration](#configuration)
 
 ## Motivation
 
-A proof in a textbook cites lemmas, theorems and definitions from all over the book. Reading these references means leaving the proof for each one and then scrolling back to find your place. jumpdf keeps each place you're reading as a mark, and you switch between marks from the keyboard.
+Suppose you're reading a proof that cites a lemma from several chapters ago. You check the lemma, go back to the proof, read a few more lines and need the lemma again, so you keep jumping back and forth until you've finished the proof. In other keyboard-focused PDF viewers like [sioyek](https://sioyek.info/) and [zathura](https://pwmt.org/projects/zathura/), you can mark both places instead of scrolling between them, but a mark stays where you set it, so each time you leave the proof, you have to set its mark again, otherwise jumping back takes you to an earlier place than where you stopped reading.
 
-Marks in [sioyek](https://sioyek.info/) and [zathura](https://pwmt.org/projects/zathura/) are positions you save. In zathura, <kbd>mX</kbd> saves the current position as mark X and <kbd>'X</kbd> returns to it, and the mark stays there until you press <kbd>mX</kbd> again. A jumpdf window always shows one mark, and scrolling, zooming or following a link moves that mark. When you switch to another mark, the one you leave stays where you were, so you don't set a mark again before each jump.
+In jumpdf, you're always on a mark, and it moves with you as you read, so you can jump back and forth without setting marks again. With the proof on mark 1, press <kbd>mo2</kbd> to copy your place to mark 2, then scroll to the lemma. You can also press <kbd>mn</kbd> to switch to the previous mark, and then <kbd>,</kbd> to keep switching between the two. If you also need to check a definition, put it on mark 3 and jump straight to any of the three with <kbd>m1</kbd>, <kbd>m2</kbd> and <kbd>m3</kbd>.
 
-Suppose you are reading a proof that cites a lemma. You can use jumpdf to read the proof and the lemma without losing your place in either:
-
-1. <kbd>mo2</kbd> copies the current mark into mark 2 and switches to it. Mark 1 stays on the proof.
-2. Scroll to a lemma the proof cites, or press <kbd>f</kbd>, type the number shown on the lemma's link and press <kbd>Enter</kbd>. Mark 2 is now on the lemma.
-3. <kbd>mn</kbd> switches to the previous mark, which is the proof. <kbd>,</kbd> repeats the last jump, so after that each <kbd>,</kbd> switches between the proof and the lemma.
-4. As you read further in the proof, mark 1 moves with you, so after a visit to the lemma, <kbd>,</kbd> returns to where you stopped reading rather than to where you pressed <kbd>mo2</kbd>.
-5. To see both at once, press <kbd>gw2</kbd> on the lemma. A new window opens on group 2, which starts at the lemma if it has no marks yet.
+Now say you're also solving an exercise, which needs a theorem and an example. With only a single set of marks, these get mixed up with the ones for the proof, so jumpdf has groups of marks. Keep the proof and its references in group 1 and the exercise in group 2, and jump between them with <kbd>g1</kbd> and <kbd>g2</kbd>. To see both at once, press <kbd>gw2</kbd> to open group 2 in a new window. Each document has 9 groups of 9 marks.
 
 ## Installation
 
 ### Flatpak
 
 [![jumpdf](https://flathub.org/assets/badges/flathub-badge-en.png)](https://flathub.org/apps/io.github.b43NnUNF4vidFYFhpqaLWy2ANawtRbMtUXZY9Pf.jumpdf)
+
+### Fedora
+
+Install jumpdf from [Copr](https://copr.fedorainfracloud.org/coprs/aaeioua/jumpdf/):
+
+```sh
+sudo dnf copr enable aaeioua/jumpdf
+sudo dnf install jumpdf
+```
+
+### Nix
+
+Use the `main` branch for the latest release, or `dev` for the latest commit (unstable).
+
+#### Run or install
+
+```sh
+# Run without installing
+nix run github:aaeioua/jumpdf/main -- <pdf_file>
+
+# Install into your user profile
+nix profile add github:aaeioua/jumpdf/main
+
+# Update to the latest version of the branch
+nix profile upgrade --refresh jumpdf
+
+# Uninstall
+nix profile remove jumpdf
+```
+
+#### NixOS and Home Manager
+
+Add jumpdf to your `flake.nix`:
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    jumpdf.url = "github:aaeioua/jumpdf/main";
+  };
+
+  outputs =
+    { nixpkgs, jumpdf, ... }:
+    {
+      nixosConfigurations.your-hostname = nixpkgs.lib.nixosSystem {
+        modules = [
+          ./configuration.nix
+          (
+            { pkgs, ... }:
+            {
+              nixpkgs.overlays = [ jumpdf.overlays.default ];
+              environment.systemPackages = [ pkgs.jumpdf ];
+            }
+          )
+        ];
+      };
+    };
+}
+```
+
+For Home Manager, use `home.packages` instead of `environment.systemPackages`. If you set `home-manager.useGlobalPkgs = true`, keep the overlay line in your NixOS configuration and put only `home.packages` in your Home Manager configuration.
+
+To update, run `nix flake update jumpdf` and rebuild.
 
 ### Build
 
@@ -46,6 +108,7 @@ Suppose you are reading a proof that cites a lemma. You can use jumpdf to read t
 Build dependencies:
 
 - `meson` (>= 1.3.0)
+- `gettext`
 
 Required:
 
@@ -63,7 +126,14 @@ meson install -C release
 #### Uninstall
 
 ```sh
-ninja uninstall -C release
+sudo ninja -C release uninstall
+```
+
+#### Test
+
+```sh
+meson setup builddir --buildtype=debug
+meson test -C builddir
 ```
 
 ## Usage

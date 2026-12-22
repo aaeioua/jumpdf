@@ -1,6 +1,7 @@
 #include "mark_store.h"
 
 #include <errno.h>
+#include <glib/gstdio.h>
 #include <math.h>
 #include <sqlite3.h>
 #include <stdlib.h>
@@ -8,6 +9,7 @@
 
 #define SCHEMA_VERSION 3
 #define BUSY_TIMEOUT_MS 5000
+#define WAL_RETRY_INTERVAL_MS 10
 
 #define SCHEMA_V2_SQL \
     "CREATE TABLE document (" \
@@ -35,19 +37,18 @@
     "    PRIMARY KEY (uri, group_index, mark_index)" \
     ") WITHOUT ROWID;"
 
-/* Add slide mode */
 #define MIGRATION_V2_V3_SQL \
     "ALTER TABLE mark ADD COLUMN slide_mode INTEGER NOT NULL DEFAULT 0;"
 
-/* migrations[v] moves the schema from version v to v + 1 */
+#define SET_VERSION_SQL \
+    "PRAGMA user_version = " G_STRINGIFY(SCHEMA_VERSION) ";"
+
 static const char *const migrations[SCHEMA_VERSION] = {
-    /* jumpdf <= 1.1 stored no previous Mark or previous Group */
     [0] =
         "ALTER TABLE cursor_group"
         "    ADD COLUMN previous_mark INTEGER NOT NULL DEFAULT 0;"
         "ALTER TABLE mark_manager"
         "    ADD COLUMN previous_group INTEGER NOT NULL DEFAULT 0;",
-    /* jumpdf 1.2 linked Marks and Groups through id tables */
     [1] =
         SCHEMA_V2_SQL
         "INSERT INTO document (uri, current_group, previous_group)"
@@ -81,11 +82,18 @@ typedef enum {
     STMT_LOAD_MARKS,
     STMT_DELETE_MARKS,
     STMT_DELETE_GROUPS,
+    STMT_DELETE_MARK,
+    STMT_DELETE_GROUP,
     STMT_SAVE_DOCUMENT,
+    STMT_ADD_DOCUMENT_IF_MISSING,
     STMT_SAVE_GROUP,
     STMT_SAVE_MARK,
+    STMT_ADD_MARK_IF_MISSING,
     N_STATEMENTS
 } StatementId;
+
+#define LOADS_AS(index_column, value) \
+    "CAST(" index_column " AS INTEGER) = " value
 
 static const char *const statement_sql[N_STATEMENTS] = {
     [STMT_LOAD_DOCUMENT] =
@@ -99,8 +107,18 @@ static const char *const statement_sql[N_STATEMENTS] = {
         "    FROM mark WHERE uri = ?1;",
     [STMT_DELETE_MARKS] = "DELETE FROM mark WHERE uri = ?1;",
     [STMT_DELETE_GROUPS] = "DELETE FROM mark_group WHERE uri = ?1;",
+    [STMT_DELETE_MARK] =
+        "DELETE FROM mark WHERE uri = ?1"
+        "    AND " LOADS_AS("group_index", "?2")
+        "    AND " LOADS_AS("mark_index", "?3") ";",
+    [STMT_DELETE_GROUP] =
+        "DELETE FROM mark_group WHERE uri = ?1"
+        "    AND " LOADS_AS("group_index", "?2") ";",
     [STMT_SAVE_DOCUMENT] =
         "INSERT OR REPLACE INTO document (uri, current_group, previous_group)"
+        "    VALUES (?1, ?2, ?3);",
+    [STMT_ADD_DOCUMENT_IF_MISSING] =
+        "INSERT OR IGNORE INTO document (uri, current_group, previous_group)"
         "    VALUES (?1, ?2, ?3);",
     [STMT_SAVE_GROUP] =
         "INSERT INTO mark_group (uri, group_index, current_mark, previous_mark)"
@@ -110,25 +128,57 @@ static const char *const statement_sql[N_STATEMENTS] = {
         "                  y_offset, scale, center_mode, dark_mode,"
         "                  slide_mode)"
         "    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);",
+    [STMT_ADD_MARK_IF_MISSING] =
+        "INSERT OR IGNORE INTO mark (uri, group_index, mark_index, page,"
+        "                            x_offset, y_offset, scale, center_mode,"
+        "                            dark_mode, slide_mode)"
+        "    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);",
 };
+
+typedef enum {
+    NO_MARK,
+    MARK_WITHOUT_ROW,
+    MARK_WITH_ROW,
+} SeenMarkRow;
+
+typedef struct {
+    SeenMarkRow row;
+    ViewerCursor mark;
+} SeenMark;
+
+typedef struct {
+    unsigned int current_mark;
+    unsigned int previous_mark;
+    SeenMark marks[NUM_MARKS];
+} SeenGroup;
+
+typedef struct {
+    gboolean has_row;
+    unsigned int current_group;
+    unsigned int previous_group;
+    SeenGroup groups[NUM_GROUPS];
+} SeenDocument;
 
 struct MarkStore {
     sqlite3 *db;
     sqlite3_stmt *statements[N_STATEMENTS];
-    /* URIs whose load FAILED this session; saving them is refused */
     GHashTable *unsaveable_uris;
+    GHashTable *seen_documents;
 };
 
 static GQuark mark_store_error_quark(void);
 static gboolean is_in_memory(const char *path);
 static gboolean ensure_parent_directory(const char *path, GError **error);
 static gboolean migrate(sqlite3 *db, const char *path, GError **error);
-static gboolean run_migration(sqlite3 *db, int from, const char *sql, int to,
+static gboolean migrate_locked(sqlite3 *db, const char *path, GError **error);
+static gboolean read_supported_version(sqlite3 *db, int *version,
     GError **error);
-static gboolean run_migration_locked(sqlite3 *db, int from, const char *sql,
-    int to, GError **error);
-static gboolean back_up(sqlite3 *db, const char *path, int version,
+static gboolean back_up(const char *path, int version, GError **error);
+static void remove_partial_backup(const char *partial_path);
+static gboolean vacuum_into(const char *path, const char *copy_path,
     GError **error);
+static gboolean rename_file(const char *from, const char *to, GError **error);
+static gboolean switch_to_wal(sqlite3 *db, GError **error);
 static gboolean prepare_statements(MarkStore *store, GError **error);
 static gboolean query_int(sqlite3 *db, const char *sql, const char *arg,
     int *result, GError **error);
@@ -143,12 +193,29 @@ static gboolean load_marks(MarkStore *store, const char *uri,
     ViewerMarkGroup *groups[NUM_GROUPS], GError **error);
 static gboolean save_locked(MarkStore *store, const char *uri,
     const ViewerMarkManager *manager, GError **error);
+static gboolean save_changes_locked(MarkStore *store, const char *uri,
+    const SeenDocument *seen, const SeenDocument *now, GError **error);
 static gboolean save_group(MarkStore *store, const char *uri,
     unsigned int group_i, const ViewerMarkGroup *group, GError **error);
+static gboolean save_group_row(MarkStore *store, const char *uri,
+    unsigned int group_i, unsigned int current_mark,
+    unsigned int previous_mark, GError **error);
+static gboolean save_mark(MarkStore *store, StatementId id, const char *uri,
+    unsigned int group_i, unsigned int mark_i, const ViewerCursor *mark,
+    GError **error);
+static gboolean delete_group_row(MarkStore *store, const char *uri,
+    unsigned int group_i, GError **error);
+static gboolean delete_mark_row(MarkStore *store, const char *uri,
+    unsigned int group_i, unsigned int mark_i, GError **error);
+
+static SeenDocument *seen_with_rows(const ViewerMarkManager *manager);
+static void add_marks_without_rows(SeenDocument *seen,
+    const ViewerMarkManager *manager);
+static gboolean same_mark(const SeenMark *a, const SeenMark *b);
 
 static sqlite3_stmt *statement(MarkStore *store, StatementId id,
     const char *uri);
-static gboolean finish(MarkStore *store, sqlite3_stmt *stmt, int rc,
+static gboolean finish(MarkStore *store, sqlite3_stmt *stmt, int step_result,
     GError **error);
 static gboolean run(MarkStore *store, sqlite3_stmt *stmt, GError **error);
 static gboolean index_column(sqlite3_stmt *stmt, int column,
@@ -168,6 +235,9 @@ MarkStore *mark_store_open(const char *path, GError **error)
     MarkStore *store = g_new0(MarkStore, 1);
     store->unsaveable_uris = g_hash_table_new_full(g_str_hash, g_str_equal,
         g_free, NULL);
+    store->seen_documents = g_hash_table_new_full(g_str_hash, g_str_equal,
+        g_free,
+        g_free);
 
     if (sqlite3_open_v2(path, &store->db,
             SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK) {
@@ -177,10 +247,9 @@ MarkStore *mark_store_open(const char *path, GError **error)
     }
     sqlite3_busy_timeout(store->db, BUSY_TIMEOUT_MS);
 
-    /* The journal mode is only changed once the schema is known to be ours */
     if (!migrate(store->db, path, error) ||
-        !exec(store->db, "PRAGMA journal_mode = WAL;"
-                         "PRAGMA synchronous = NORMAL;", error) ||
+        !switch_to_wal(store->db, error) ||
+        !exec(store->db, "PRAGMA synchronous = NORMAL;", error) ||
         !prepare_statements(store, error)) {
         g_prefix_error(error, "%s: ", path);
         mark_store_close(store);
@@ -206,11 +275,12 @@ void mark_store_close(MarkStore *store)
     }
 
     g_hash_table_destroy(store->unsaveable_uris);
+    g_hash_table_destroy(store->seen_documents);
     g_free(store);
 }
 
 MarkStoreLoadResult mark_store_load(MarkStore *store, const char *uri,
-    ViewerMarkManager **manager)
+    const char *old_uri, ViewerMarkManager **manager)
 {
     g_return_val_if_fail(uri != NULL && manager != NULL, MARK_STORE_FAILED);
 
@@ -221,9 +291,14 @@ MarkStoreLoadResult mark_store_load(MarkStore *store, const char *uri,
 
     GError *error = NULL;
     MarkStoreLoadResult result = MARK_STORE_FAILED;
+    gboolean from_old_uri = FALSE;
 
     if (exec(store->db, "BEGIN;", &error)) {
         result = load_locked(store, uri, manager, &error);
+        if (result == MARK_STORE_NOT_FOUND && old_uri != NULL) {
+            result = load_locked(store, old_uri, manager, &error);
+            from_old_uri = TRUE;
+        }
         sqlite3_exec(store->db, "COMMIT;", NULL, NULL, NULL);
     }
 
@@ -233,6 +308,29 @@ MarkStoreLoadResult mark_store_load(MarkStore *store, const char *uri,
             uri, error != NULL ? error->message : "unknown error");
         g_clear_error(&error);
         g_hash_table_add(store->unsaveable_uris, g_strdup(uri));
+        return result;
+    }
+
+    if (result == MARK_STORE_NOT_FOUND) {
+        ViewerMarkManager *defaults = viewer_mark_manager_new_default();
+        SeenDocument *seen = g_new0(SeenDocument, 1);
+
+        add_marks_without_rows(seen, defaults);
+        g_hash_table_replace(store->seen_documents, g_strdup(uri), seen);
+        viewer_mark_manager_destroy(defaults);
+        return result;
+    }
+
+    SeenDocument *seen = seen_with_rows(*manager);
+
+    viewer_mark_manager_ensure_current_mark(*manager);
+    add_marks_without_rows(seen, *manager);
+
+    if (from_old_uri) {
+        g_free(seen);
+        g_hash_table_remove(store->seen_documents, uri);
+    } else {
+        g_hash_table_replace(store->seen_documents, g_strdup(uri), seen);
     }
 
     return result;
@@ -247,20 +345,27 @@ gboolean mark_store_save(MarkStore *store, const char *uri,
         return FALSE;
     }
 
+    const SeenDocument *seen = g_hash_table_lookup(store->seen_documents, uri);
+    SeenDocument *now = seen_with_rows(manager);
     GError *error = NULL;
     gboolean saved = exec(store->db, "BEGIN IMMEDIATE;", &error);
     if (saved) {
-        saved = save_locked(store, uri, manager, &error) &&
+        saved = (seen != NULL
+                ? save_changes_locked(store, uri, seen, now, &error)
+                : save_locked(store, uri, manager, &error)) &&
             exec(store->db, "COMMIT;", &error);
         if (!saved) {
             sqlite3_exec(store->db, "ROLLBACK;", NULL, NULL, NULL);
         }
     }
 
-    if (!saved) {
+    if (saved) {
+        g_hash_table_replace(store->seen_documents, g_strdup(uri), now);
+    } else {
         g_printerr("Could not save the Marks of %s: %s\n", uri,
             error != NULL ? error->message : "unknown error");
         g_clear_error(&error);
+        g_free(now);
     }
 
     return saved;
@@ -294,16 +399,8 @@ static gboolean ensure_parent_directory(const char *path, GError **error)
 static gboolean migrate(sqlite3 *db, const char *path, GError **error)
 {
     int version;
-    int has_data;
 
-    if (!query_int(db, "PRAGMA user_version;", NULL, &version, error)) {
-        return FALSE;
-    }
-
-    if (version > SCHEMA_VERSION) {
-        g_set_error(error, mark_store_error_quark(), 0,
-            "written by a newer jumpdf (schema version %d, expected at most %d)",
-            version, SCHEMA_VERSION);
+    if (!read_supported_version(db, &version, error)) {
         return FALSE;
     }
 
@@ -311,98 +408,176 @@ static gboolean migrate(sqlite3 *db, const char *path, GError **error)
         return TRUE;
     }
 
-    /* Before versioning, jumpdf left user_version at 0 */
+    gboolean migrated = exec(db, "BEGIN IMMEDIATE;", error);
+    if (migrated) {
+        migrated = migrate_locked(db, path, error) &&
+            exec(db, "COMMIT;", error);
+        if (!migrated) {
+            sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
+        }
+    }
+
+    if (!migrated) {
+        g_prefix_error(error, "Could not migrate from schema version %d: ",
+            version);
+    }
+
+    return migrated;
+}
+
+static gboolean migrate_locked(sqlite3 *db, const char *path, GError **error)
+{
+    int version;
+    int has_v0_tables;
+
+    if (!read_supported_version(db, &version, error)) {
+        return FALSE;
+    }
+
+    if (version == SCHEMA_VERSION) {
+        return TRUE;
+    }
+
     if (version == 0) {
         if (!query_int(db,
                 "SELECT count(*) FROM sqlite_master"
                 "    WHERE type = 'table' AND name = ?1;",
-                "mark_manager", &has_data, error)) {
+                "mark_manager", &has_v0_tables, error)) {
             return FALSE;
         }
 
-        /* A new store gets the same schema as a migrated one */
-        if (!has_data) {
-            return run_migration(db, 0, SCHEMA_V2_SQL MIGRATION_V2_V3_SQL,
-                SCHEMA_VERSION, error);
+        if (!has_v0_tables) {
+            return exec(db, SCHEMA_V2_SQL MIGRATION_V2_V3_SQL SET_VERSION_SQL,
+                error);
         }
     }
 
-    if (!back_up(db, path, version, error)) {
+    if (!back_up(path, version, error)) {
         return FALSE;
     }
 
     for (int from = version; from < SCHEMA_VERSION; from++) {
-        if (!run_migration(db, from, migrations[from], from + 1, error)) {
+        if (!exec(db, migrations[from], error)) {
             return FALSE;
         }
+    }
+
+    return exec(db, SET_VERSION_SQL, error);
+}
+
+static gboolean read_supported_version(sqlite3 *db, int *version,
+    GError **error)
+{
+    if (!query_int(db, "PRAGMA user_version;", NULL, version, error)) {
+        return FALSE;
+    }
+
+    if (*version < 0) {
+        g_set_error(error, mark_store_error_quark(), 0,
+            "not written by jumpdf (schema version %d)", *version);
+        return FALSE;
+    }
+
+    if (*version > SCHEMA_VERSION) {
+        g_set_error(error, mark_store_error_quark(), 0,
+            "written by a newer jumpdf (schema version %d, expected at most %d)",
+            *version, SCHEMA_VERSION);
+        return FALSE;
     }
 
     return TRUE;
 }
 
-/* Runs `sql` and moves user_version from `from` to `to` in one transaction */
-static gboolean run_migration(sqlite3 *db, int from, const char *sql, int to,
-    GError **error)
-{
-    if (!exec(db, "BEGIN IMMEDIATE;", error)) {
-        return FALSE;
-    }
-
-    gboolean migrated = run_migration_locked(db, from, sql, to, error) &&
-        exec(db, "COMMIT;", error);
-    if (!migrated) {
-        sqlite3_exec(db, "ROLLBACK;", NULL, NULL, NULL);
-        g_prefix_error(error, "Could not migrate from schema version %d: ",
-            from);
-    }
-
-    return migrated;
-}
-
-static gboolean run_migration_locked(sqlite3 *db, int from, const char *sql,
-    int to, GError **error)
-{
-    int version;
-
-    if (!query_int(db, "PRAGMA user_version;", NULL, &version, error)) {
-        return FALSE;
-    }
-
-    /* Another jumpdf process got here first */
-    if (version != from) {
-        return TRUE;
-    }
-
-    gchar *set_version = g_strdup_printf("PRAGMA user_version = %d;", to);
-    gboolean migrated = exec(db, sql, error) && exec(db, set_version, error);
-    g_free(set_version);
-
-    return migrated;
-}
-
-/* Copies the store to <path>.v<version>.bak, keeping any earlier copy */
-static gboolean back_up(sqlite3 *db, const char *path, int version,
-    GError **error)
+static gboolean back_up(const char *path, int version, GError **error)
 {
     if (is_in_memory(path)) {
         return TRUE;
     }
 
     gchar *backup_path = g_strdup_printf("%s.v%d.bak", path, version);
-    gboolean backed_up = TRUE;
+    gboolean backed_up = g_file_test(backup_path, G_FILE_TEST_EXISTS);
 
-    if (!g_file_test(backup_path, G_FILE_TEST_EXISTS)) {
-        char *sql = sqlite3_mprintf("VACUUM INTO %Q;", backup_path);
-        backed_up = exec(db, sql, error);
-        sqlite3_free(sql);
+    if (!backed_up) {
+        gchar *partial_path = g_strconcat(backup_path, ".tmp", NULL);
 
+        remove_partial_backup(partial_path);
+        backed_up = vacuum_into(path, partial_path, error) &&
+            rename_file(partial_path, backup_path, error);
         if (!backed_up) {
+            remove_partial_backup(partial_path);
             g_prefix_error(error, "Could not back up to %s: ", backup_path);
         }
+
+        g_free(partial_path);
     }
 
     g_free(backup_path);
     return backed_up;
+}
+
+static void remove_partial_backup(const char *partial_path)
+{
+    gchar *journal_path = g_strconcat(partial_path, "-journal", NULL);
+
+    g_remove(partial_path);
+    g_remove(journal_path);
+    g_free(journal_path);
+}
+
+static gboolean vacuum_into(const char *path, const char *copy_path,
+    GError **error)
+{
+    sqlite3 *db;
+    gboolean copied = FALSE;
+
+    if (sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        set_sqlite_error(error, db, "Could not open the Mark store");
+    } else {
+        sqlite3_busy_timeout(db, BUSY_TIMEOUT_MS);
+        char *sql = sqlite3_mprintf("PRAGMA synchronous = FULL;"
+                                    "VACUUM INTO %Q;", copy_path);
+        copied = exec(db, sql, error);
+        sqlite3_free(sql);
+    }
+
+    sqlite3_close(db);
+    return copied;
+}
+
+static gboolean rename_file(const char *from, const char *to, GError **error)
+{
+    if (g_rename(from, to) == 0) {
+        return TRUE;
+    }
+
+    int saved_errno = errno;
+    g_set_error(error, G_FILE_ERROR, g_file_error_from_errno(saved_errno),
+        "Could not rename %s: %s", from, g_strerror(saved_errno));
+    return FALSE;
+}
+
+/*
+ * SQLite can report the store busy here without waiting for its busy timeout,
+ * so this does all the waiting itself, for as long as that timeout.
+ */
+static gboolean switch_to_wal(sqlite3 *db, GError **error)
+{
+    const gint64 deadline = g_get_monotonic_time() +
+        BUSY_TIMEOUT_MS * G_TIME_SPAN_MILLISECOND;
+    int rc;
+
+    sqlite3_busy_timeout(db, 0);
+    while ((rc = sqlite3_exec(db, "PRAGMA journal_mode = WAL;", NULL, NULL,
+                NULL)) == SQLITE_BUSY && g_get_monotonic_time() < deadline) {
+        g_usleep(WAL_RETRY_INTERVAL_MS * G_TIME_SPAN_MILLISECOND);
+    }
+
+    if (rc != SQLITE_OK) {
+        set_sqlite_error(error, db, "Could not switch to WAL mode");
+    }
+    sqlite3_busy_timeout(db, BUSY_TIMEOUT_MS);
+
+    return rc == SQLITE_OK;
 }
 
 static gboolean prepare_statements(MarkStore *store, GError **error)
@@ -419,7 +594,6 @@ static gboolean prepare_statements(MarkStore *store, GError **error)
     return TRUE;
 }
 
-/* Runs a one-row, one-column query with an optional text parameter ?1 */
 static gboolean query_int(sqlite3 *db, const char *sql, const char *arg,
     int *result, GError **error)
 {
@@ -502,7 +676,6 @@ static MarkStoreLoadResult load_locked(MarkStore *store, const char *uri,
     }
 
     *manager = viewer_mark_manager_new(groups, current_group, previous_group);
-    viewer_mark_manager_ensure_current_mark(*manager);
 
     return MARK_STORE_FOUND;
 }
@@ -537,7 +710,8 @@ static gboolean load_marks(MarkStore *store, const char *uri,
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         unsigned int group_i, mark_i;
         if (!index_column(stmt, 0, NUM_GROUPS, &group_i) ||
-            !index_column(stmt, 1, NUM_MARKS, &mark_i)) {
+            !index_column(stmt, 1, NUM_MARKS, &mark_i) ||
+            groups[group_i]->marks[mark_i] != NULL) {
             continue;
         }
 
@@ -580,34 +754,74 @@ static gboolean save_locked(MarkStore *store, const char *uri,
     return TRUE;
 }
 
+static gboolean save_changes_locked(MarkStore *store, const char *uri,
+    const SeenDocument *seen, const SeenDocument *now, GError **error)
+{
+    const gboolean selection_changed =
+        now->current_group != seen->current_group ||
+        now->previous_group != seen->previous_group;
+
+    if (selection_changed || !seen->has_row) {
+        sqlite3_stmt *stmt = statement(store, selection_changed
+            ? STMT_SAVE_DOCUMENT : STMT_ADD_DOCUMENT_IF_MISSING, uri);
+        sqlite3_bind_int64(stmt, 2, now->current_group);
+        sqlite3_bind_int64(stmt, 3, now->previous_group);
+        if (!run(store, stmt, error)) {
+            return FALSE;
+        }
+    }
+
+    for (unsigned int g = 0; g < NUM_GROUPS; g++) {
+        const SeenGroup *was = &seen->groups[g];
+        const SeenGroup *is = &now->groups[g];
+
+        if ((is->current_mark != was->current_mark ||
+                is->previous_mark != was->previous_mark) &&
+            (!delete_group_row(store, uri, g, error) ||
+                !save_group_row(store, uri, g, is->current_mark,
+                    is->previous_mark, error))) {
+            return FALSE;
+        }
+
+        for (unsigned int m = 0; m < NUM_MARKS; m++) {
+            const SeenMark *was_mark = &was->marks[m];
+            const SeenMark *is_mark = &is->marks[m];
+            gboolean written = TRUE;
+
+            if (is_mark->row == NO_MARK) {
+                if (was_mark->row != NO_MARK) {
+                    written = delete_mark_row(store, uri, g, m, error);
+                }
+            } else if (!same_mark(is_mark, was_mark)) {
+                written = delete_mark_row(store, uri, g, m, error) &&
+                    save_mark(store, STMT_SAVE_MARK, uri, g, m,
+                        &is_mark->mark, error);
+            } else if (was_mark->row == MARK_WITHOUT_ROW) {
+                written = save_mark(store, STMT_ADD_MARK_IF_MISSING, uri, g,
+                    m, &is_mark->mark, error);
+            }
+
+            if (!written) {
+                return FALSE;
+            }
+        }
+    }
+
+    return TRUE;
+}
+
 static gboolean save_group(MarkStore *store, const char *uri,
     unsigned int group_i, const ViewerMarkGroup *group, GError **error)
 {
-    sqlite3_stmt *stmt = statement(store, STMT_SAVE_GROUP, uri);
-    sqlite3_bind_int64(stmt, 2, group_i);
-    sqlite3_bind_int64(stmt, 3, group->current_mark);
-    sqlite3_bind_int64(stmt, 4, group->previous_mark);
-    if (!run(store, stmt, error)) {
+    if (!save_group_row(store, uri, group_i, group->current_mark,
+            group->previous_mark, error)) {
         return FALSE;
     }
 
     for (unsigned int i = 0; i < NUM_MARKS; i++) {
-        const ViewerCursor *mark = group->marks[i];
-        if (mark == NULL) {
-            continue;
-        }
-
-        stmt = statement(store, STMT_SAVE_MARK, uri);
-        sqlite3_bind_int64(stmt, 2, group_i);
-        sqlite3_bind_int64(stmt, 3, i);
-        sqlite3_bind_int64(stmt, 4, mark->current_page);
-        sqlite3_bind_double(stmt, 5, mark->x_offset);
-        sqlite3_bind_double(stmt, 6, mark->y_offset);
-        sqlite3_bind_double(stmt, 7, mark->scale);
-        sqlite3_bind_int(stmt, 8, mark->center_mode);
-        sqlite3_bind_int(stmt, 9, mark->dark_mode);
-        sqlite3_bind_int(stmt, 10, mark->slide_mode);
-        if (!run(store, stmt, error)) {
+        if (group->marks[i] != NULL &&
+            !save_mark(store, STMT_SAVE_MARK, uri, group_i, i,
+                group->marks[i], error)) {
             return FALSE;
         }
     }
@@ -615,7 +829,105 @@ static gboolean save_group(MarkStore *store, const char *uri,
     return TRUE;
 }
 
-/* A cached statement, reset, with `uri` bound to ?1 */
+static gboolean save_group_row(MarkStore *store, const char *uri,
+    unsigned int group_i, unsigned int current_mark,
+    unsigned int previous_mark, GError **error)
+{
+    sqlite3_stmt *stmt = statement(store, STMT_SAVE_GROUP, uri);
+    sqlite3_bind_int64(stmt, 2, group_i);
+    sqlite3_bind_int64(stmt, 3, current_mark);
+    sqlite3_bind_int64(stmt, 4, previous_mark);
+    return run(store, stmt, error);
+}
+
+static gboolean save_mark(MarkStore *store, StatementId id, const char *uri,
+    unsigned int group_i, unsigned int mark_i, const ViewerCursor *mark,
+    GError **error)
+{
+    sqlite3_stmt *stmt = statement(store, id, uri);
+    sqlite3_bind_int64(stmt, 2, group_i);
+    sqlite3_bind_int64(stmt, 3, mark_i);
+    sqlite3_bind_int64(stmt, 4, mark->current_page);
+    sqlite3_bind_double(stmt, 5, mark->x_offset);
+    sqlite3_bind_double(stmt, 6, mark->y_offset);
+    sqlite3_bind_double(stmt, 7, mark->scale);
+    sqlite3_bind_int(stmt, 8, mark->center_mode);
+    sqlite3_bind_int(stmt, 9, mark->dark_mode);
+    sqlite3_bind_int(stmt, 10, mark->slide_mode);
+    return run(store, stmt, error);
+}
+
+static gboolean delete_group_row(MarkStore *store, const char *uri,
+    unsigned int group_i, GError **error)
+{
+    sqlite3_stmt *stmt = statement(store, STMT_DELETE_GROUP, uri);
+    sqlite3_bind_int64(stmt, 2, group_i);
+    return run(store, stmt, error);
+}
+
+static gboolean delete_mark_row(MarkStore *store, const char *uri,
+    unsigned int group_i, unsigned int mark_i, GError **error)
+{
+    sqlite3_stmt *stmt = statement(store, STMT_DELETE_MARK, uri);
+    sqlite3_bind_int64(stmt, 2, group_i);
+    sqlite3_bind_int64(stmt, 3, mark_i);
+    return run(store, stmt, error);
+}
+
+static SeenDocument *seen_with_rows(const ViewerMarkManager *manager)
+{
+    SeenDocument *seen = g_new0(SeenDocument, 1);
+
+    seen->has_row = TRUE;
+    seen->current_group = manager->current_group;
+    seen->previous_group = manager->previous_group;
+
+    for (unsigned int g = 0; g < NUM_GROUPS; g++) {
+        const ViewerMarkGroup *group = manager->groups[g];
+
+        seen->groups[g].current_mark = group->current_mark;
+        seen->groups[g].previous_mark = group->previous_mark;
+        for (unsigned int m = 0; m < NUM_MARKS; m++) {
+            if (group->marks[m] != NULL) {
+                seen->groups[g].marks[m] =
+                    (SeenMark){MARK_WITH_ROW, *group->marks[m]};
+            }
+        }
+    }
+
+    return seen;
+}
+
+static void add_marks_without_rows(SeenDocument *seen,
+    const ViewerMarkManager *manager)
+{
+    for (unsigned int g = 0; g < NUM_GROUPS; g++) {
+        for (unsigned int m = 0; m < NUM_MARKS; m++) {
+            SeenMark *slot = &seen->groups[g].marks[m];
+            const ViewerCursor *mark = manager->groups[g]->marks[m];
+
+            if (slot->row == NO_MARK && mark != NULL) {
+                *slot = (SeenMark){MARK_WITHOUT_ROW, *mark};
+            }
+        }
+    }
+}
+
+static gboolean same_mark(const SeenMark *a, const SeenMark *b)
+{
+    if (a->row == NO_MARK || b->row == NO_MARK) {
+        return a->row == b->row;
+    }
+
+    return a->mark.current_page == b->mark.current_page &&
+        a->mark.x_offset == b->mark.x_offset &&
+        a->mark.y_offset == b->mark.y_offset &&
+        a->mark.scale == b->mark.scale &&
+        a->mark.center_mode == b->mark.center_mode &&
+        a->mark.dark_mode == b->mark.dark_mode &&
+        a->mark.slide_mode == b->mark.slide_mode;
+}
+
 static sqlite3_stmt *statement(MarkStore *store, StatementId id,
     const char *uri)
 {
@@ -624,11 +936,10 @@ static sqlite3_stmt *statement(MarkStore *store, StatementId id,
     return stmt;
 }
 
-/* Resets `stmt` for its next use; `rc` is its last sqlite3_step result */
-static gboolean finish(MarkStore *store, sqlite3_stmt *stmt, int rc,
+static gboolean finish(MarkStore *store, sqlite3_stmt *stmt, int step_result,
     GError **error)
 {
-    const gboolean done = rc == SQLITE_DONE;
+    const gboolean done = step_result == SQLITE_DONE;
     if (!done) {
         set_sqlite_error(error, store->db, sqlite3_sql(stmt));
     }
@@ -644,7 +955,6 @@ static gboolean run(MarkStore *store, sqlite3_stmt *stmt, GError **error)
     return finish(store, stmt, sqlite3_step(stmt), error);
 }
 
-/* Reads an index, rejecting values outside [0, count) */
 static gboolean index_column(sqlite3_stmt *stmt, int column,
     unsigned int count, unsigned int *index)
 {
@@ -657,7 +967,6 @@ static gboolean index_column(sqlite3_stmt *stmt, int column,
     return TRUE;
 }
 
-/* Reads an index, clamping it into [0, count) */
 static unsigned int clamped_index_column(sqlite3_stmt *stmt, int column,
     unsigned int count)
 {

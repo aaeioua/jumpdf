@@ -1,5 +1,5 @@
 project('jumpdf', 'c',
-        version : '1.3.0',
+        version : '1.3.1',
         license : 'MIT',
         meson_version : '>=1.3.0',
         default_options : ['c_std=c99', 'warning_level=3'])
@@ -28,6 +28,11 @@ endif
 
 subdir('data')
 subdir('src')
+subdir('tests')
 
-gnome.post_install(gtk_update_icon_cache: true,
-                   update_desktop_database: true)
+gnome.post_install(update_desktop_database: true)
+
+# Don't create an icon cache, since uninstall would leave it behind
+meson.add_install_script('touch',
+    get_option('prefix') / get_option('datadir') / 'icons' / 'hicolor',
+    skip_if_destdir: true)

@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+  # release.yml runs these checks on the tagged commit
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+
+jobs:
+  build:
+    name: Ubuntu ${{ matrix.ubuntu }}
+    runs-on: ubuntu-latest
+    container: ubuntu:${{ matrix.ubuntu }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # 24.04 has about the oldest dependencies meson.build accepts
+        ubuntu: ['24.04', '26.04']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            gcc libc6-dev meson pkg-config gettext \
+            libgtk-4-dev libpoppler-glib-dev libsqlite3-dev \
+            desktop-file-utils appstream locales
+          locale-gen de_DE.UTF-8
+      - name: Check that meson.build, the metainfo and the spec have the same version
+        run: python3 .github/scripts/release_info.py check
+      - name: Build
+        run: |
+          meson setup builddir --buildtype=debug -Dwerror=true
+          meson compile -C builddir
+      - name: Test
+        run: meson test -C builddir --print-errorlogs --timeout-multiplier 4
+
+  sanitizers:
+    name: Sanitizers
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            clang libclang-rt-dev llvm libc6-dev meson pkg-config gettext \
+            libgtk-4-dev libpoppler-glib-dev libsqlite3-dev \
+            desktop-file-utils locales
+          locale-gen de_DE.UTF-8
+      - name: Build
+        env:
+          CC: clang
+        run: |
+          meson setup builddir --buildtype=debug -Dwerror=true \
+            -Db_sanitize=address,undefined -Db_lundef=false
+          meson compile -C builddir
+      - name: Test
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: meson test -C builddir --suite unit --print-errorlogs --timeout-multiplier 4
+
+  nix:
+    name: Nix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Build, test and check the formatting
+        run: nix flake check -L
+
+  flatpak:
+    name: Flatpak
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || github.base_ref == 'main'
+      || startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+      volumes:
+        - /var/lib/flatpak
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
+        with:
+          manifest-path: io.github.b43NnUNF4vidFYFhpqaLWy2ANawtRbMtUXZY9Pf.jumpdf.json
+          bundle: jumpdf.flatpak
+          upload-artifact: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # TODO: remove once act fixes this
+        if: ${{ !env.ACT }}
+        with:
+          name: jumpdf-flatpak
+          path: jumpdf.flatpak
+          retention-days: 7

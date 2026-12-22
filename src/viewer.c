@@ -172,19 +172,25 @@ ViewerChanges viewer_goto(Viewer *viewer, PageTarget target)
     return report_marks_later(viewer, VIEWER_MARKS);
 }
 
-gboolean viewer_draw(Viewer *viewer, cairo_t *cr)
+gboolean viewer_draw(Viewer *viewer, GtkSnapshot *snapshot,
+    PangoContext *pango)
 {
     GArray *numbers = input_link_numbers_shown(viewer->input)
         ? link_numbers(viewer) : NULL;
-    const gboolean settled = renderer_draw(viewer->part.renderer, cr,
-        viewer->part.viewport, current_mark(viewer), viewer->part.search,
-        numbers);
+    const gboolean settled = renderer_draw(viewer->part.renderer, snapshot,
+        pango, viewer->part.viewport, current_mark(viewer),
+        viewer->part.search, numbers);
 
     if (numbers != NULL) {
         g_array_unref(numbers);
     }
 
     return settled;
+}
+
+gboolean viewer_upload_tile(Viewer *viewer, GskRenderer *gsk)
+{
+    return renderer_upload_tile(viewer->part.renderer, gsk);
 }
 
 StatuslineState viewer_status(const Viewer *viewer)

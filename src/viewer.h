@@ -1,7 +1,6 @@
 #pragma once
 
-#include <cairo.h>
-#include <glib.h>
+#include <gtk/gtk.h>
 
 #include "document_version.h"
 #include "keymap.h"
@@ -88,7 +87,9 @@ ViewerChanges viewer_search(Viewer *viewer, const char *query);
 ViewerChanges viewer_goto(Viewer *viewer, PageTarget target);
 
 /* Returns TRUE when rendering has settled */
-gboolean viewer_draw(Viewer *viewer, cairo_t *cr);
+gboolean viewer_draw(Viewer *viewer, GtkSnapshot *snapshot,
+    PangoContext *pango);
+gboolean viewer_upload_tile(Viewer *viewer, GskRenderer *gsk);
 StatuslineState viewer_status(const Viewer *viewer);
 const char *viewer_query(const Viewer *viewer);
 const GroupSelection *viewer_selection(const Viewer *viewer);

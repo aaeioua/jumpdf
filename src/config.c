@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <math.h>
 #include <stdlib.h>
 
@@ -138,14 +139,19 @@ void config_load(Config *config)
 
     config_file_path = g_build_filename(g_get_user_config_dir(), APP_NAME_STR, "config.toml", NULL);
     fp = fopen(config_file_path, "r");
-    g_free(config_file_path);
 
     if (fp) {
         config_parse(config, fp);
         fclose(fp);
     } else {
+        if (errno != ENOENT) {
+            g_printerr("Error opening config file %s: %s\n\tUsing default values.\n",
+                config_file_path, g_strerror(errno));
+        }
         config_load_default(config);
     }
+
+    g_free(config_file_path);
 }
 
 void config_load_default(Config *config)
@@ -294,7 +300,7 @@ static int settings_int(const toml_table_t *settings, const char *key,
     }
 
     datum = toml_int_in(settings, key);
-    if (!datum.ok) {
+    if (!datum.ok || datum.u.i < G_MININT || datum.u.i > G_MAXINT) {
         g_printerr("Error parsing \"%s\". Using default value.\n", key);
         return fallback;
     }

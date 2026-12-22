@@ -29,6 +29,7 @@
 #include <assert.h>
 #include <ctype.h>
 #include <errno.h>
+#include <glib.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -2175,7 +2176,7 @@ int toml_rtod_ex(toml_raw_t src, double *ret_, char *buf, int buflen) {
   if (s[0] == '0' && s[1] && !strchr("eE.", s[1]))
     return -1;
 
-  /* just strip underscores and pass to strtod */
+  /* just strip underscores and pass to g_ascii_strtod */
   while (*s && p < q) {
     int ch = *s++;
     if (ch == '_') {
@@ -2195,10 +2196,10 @@ int toml_rtod_ex(toml_raw_t src, double *ret_, char *buf, int buflen) {
   /* cap with NUL */
   *p = 0;
 
-  /* Run strtod on buf to get the value */
+  /* Run g_ascii_strtod on buf to get the value */
   char *endp;
   errno = 0;
-  *ret = strtod(buf, &endp);
+  *ret = g_ascii_strtod(buf, &endp);
   return (errno || *endp) ? -1 : 0;
 }
 

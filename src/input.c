@@ -7,8 +7,8 @@
 
 /* A scroll event this long after the one before starts a new swipe */
 #define SWIPE_GAP_MS 250
-/* A swipe turns its page once it has moved this far in surface pixels */
-#define SWIPE_TURN_PIXELS 20.0
+#define NOTCH_PIXELS 20.0
+#define TOUCHPAD_SPEED 2.5
 
 struct Input {
     const Keymap *keymap;
@@ -77,6 +77,8 @@ void input_free(Input *input)
 ViewerKeyResult input_feed(Input *input, const InputTarget *target,
     guint keyval)
 {
+    keyval = keymap_main_key(keyval);
+
     if (keymap_is_modifier(keyval) ||
         (is_digit(keyval) && input->open_digits >= KEYMAP_MAX_DIGITS)) {
         return (ViewerKeyResult){0};
@@ -98,10 +100,15 @@ ViewerChanges input_scroll(Input *input, const InputTarget *target,
 
     input->last_scroll_time = scroll->time;
 
+    const double notch = scroll->pixels ? NOTCH_PIXELS : 1.0;
+
     if (!mark->slide_mode) {
         reset_scroll_totals(input);
         if (scroll->zoom) {
-            viewport_zoom(viewport, mark, -scroll->dy);
+            viewport_zoom(viewport, mark, -scroll->dy / notch);
+        } else if (scroll->pixels) {
+            viewport_scroll_pixels(viewport, mark,
+                -scroll->dx * TOUCHPAD_SPEED, scroll->dy * TOUCHPAD_SPEED);
         } else {
             viewport_scroll(viewport, mark, -scroll->dx, scroll->dy);
         }
@@ -114,7 +121,6 @@ ViewerChanges input_scroll(Input *input, const InputTarget *target,
         reset_swipe(input);
     }
 
-    const double notch = scroll->pixels ? SWIPE_TURN_PIXELS : 1.0;
     input->scroll_total_x += scroll->dx / notch;
     input->scroll_total_y += scroll->dy / notch;
 

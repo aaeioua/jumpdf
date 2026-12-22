@@ -1,3 +1,8 @@
+#define _DEFAULT_SOURCE
+
+#include <stdlib.h>
+#include <string.h>
+
 #include "open_documents.h"
 #include "document.h"
 
@@ -28,6 +33,7 @@ struct OpenDocuments {
     GHashTable *viewers;
 };
 
+static GFile *resolve_symlinks(GFile *file);
 static OpenDocument *open_document_new(const char *uri);
 static void open_document_free(OpenDocument *open_document);
 static DocumentViewer *find_document_viewer(OpenDocuments *documents,
@@ -69,7 +75,8 @@ void open_documents_free(OpenDocuments *documents)
 Viewer *open_documents_new_viewer(OpenDocuments *documents, GFile *file,
     ViewerChanged changed, gpointer user_data, GError **error)
 {
-    char *uri = g_file_get_uri(file);
+    GFile *target = resolve_symlinks(file);
+    char *uri = g_file_get_uri(target);
     OpenDocument *open_document = g_hash_table_lookup(
         documents->open_documents, uri);
     const gboolean first_open = open_document == NULL;
@@ -82,9 +89,10 @@ Viewer *open_documents_new_viewer(OpenDocuments *documents, GFile *file,
     g_free(uri);
 
     if (open_document->document == NULL) {
-        open_document->document = document_open(file,
+        open_document->document = document_open(target,
             documents->setup.watch, on_reloaded, open_document, error);
     }
+    g_object_unref(target);
     if (open_document->document != NULL) {
         version = document_new_version(open_document->document, error);
     }
@@ -100,11 +108,18 @@ Viewer *open_documents_new_viewer(OpenDocuments *documents, GFile *file,
     }
 
     if (first_open) {
-        if (mark_store_load(documents->store, open_document->uri,
+        /* v1.3.0 kept the Marks under the URI as opened */
+        char *old_uri = g_file_get_uri(file);
+
+        if (strcmp(old_uri, open_document->uri) == 0) {
+            g_clear_pointer(&old_uri, g_free);
+        }
+        if (mark_store_load(documents->store, open_document->uri, old_uri,
                 &open_document->mark_manager) != MARK_STORE_FOUND) {
             open_document->mark_manager = viewer_mark_manager_new_default();
             new_marks = TRUE;
         }
+        g_free(old_uri);
         g_hash_table_insert(documents->open_documents, open_document->uri,
             open_document);
     }
@@ -158,6 +173,20 @@ void open_documents_reload(OpenDocuments *documents, Viewer *viewer)
         find_document_viewer(documents, viewer)->open_document;
 
     document_reload(open_document->document);
+}
+
+static GFile *resolve_symlinks(GFile *file)
+{
+    char *path = g_file_is_native(file) ? g_file_get_path(file) : NULL;
+    char *resolved = path != NULL ? realpath(path, NULL) : NULL;
+    GFile *target = resolved != NULL
+        ? g_file_new_for_path(resolved)
+        : g_object_ref(file);
+
+    free(resolved);
+    g_free(path);
+
+    return target;
 }
 
 static OpenDocument *open_document_new(const char *uri)

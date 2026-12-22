@@ -104,6 +104,8 @@ KeymapMatch keymap_match(const Keymap *keymap, Mode mode, const guint *keys,
 guint keymap_max_keys(const Keymap *keymap);
 void keymap_append_key(GString *out, guint keyval);
 gboolean keymap_is_modifier(guint keyval);
+/* The main-row key a keypad key stands for, or `keyval` if it isn't one */
+guint keymap_main_key(guint keyval);
 
 GArray *keymap_help(const Keymap *keymap);
 void keymap_help_free(GArray *rows);

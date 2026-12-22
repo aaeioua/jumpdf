@@ -1,7 +1,6 @@
 #pragma once
 
-#include <cairo.h>
-#include <glib.h>
+#include <gtk/gtk.h>
 
 /*
  * The most device pixels a page image may have on either side: the largest
@@ -42,6 +41,14 @@ void renderer_take_surfaces(Renderer *to, Renderer *from);
  * at the current scale, or had failed to render it, so this draw
  * requested nothing.
  */
-gboolean renderer_draw(Renderer *renderer, cairo_t *cr,
-    const struct Viewport *viewport, const struct ViewerCursor *mark,
-    struct Search *search, const GArray *link_numbers);
+gboolean renderer_draw(Renderer *renderer, GtkSnapshot *snapshot,
+    PangoContext *pango, const struct Viewport *viewport,
+    const struct ViewerCursor *mark, struct Search *search,
+    const GArray *link_numbers);
+
+/*
+ * For when the main loop is idle: moves a small part of the pages the last
+ * draw wanted to the GPU, so that a frame that shows them next needn't.
+ * Returns FALSE if it moved nothing.
+ */
+gboolean renderer_upload_tile(Renderer *renderer, GskRenderer *gsk);

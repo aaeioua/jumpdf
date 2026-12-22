@@ -1,3 +1,4 @@
+#include <math.h>
 #include <poppler.h>
 
 #include "document_version.h"
@@ -8,7 +9,9 @@ typedef struct {
 } PageSize;
 
 struct DocumentVersion {
-    PopplerDocument *doc;
+    PopplerDocument *worker_doc;
+    /* Opened from the same bytes; used by the main thread only, so no lock */
+    PopplerDocument *main_doc;
     int n_pages;
     PageSize *sizes;
     GMutex lock;
@@ -32,29 +35,32 @@ typedef struct {
     GArray *areas;
 } LinksCall;
 
+static bool page_size_is_valid(PageSize size);
 static bool page_in_range(const DocumentVersion *version, int page);
 static bool with_page(DocumentVersion *version, int page, PageCall call,
     gpointer data);
 static void render_on_page(PopplerPage *page, gpointer data);
 static void find_on_page(PopplerPage *page, gpointer data);
-static void links_on_page(PopplerPage *page, gpointer data);
+static void links_on_page(PopplerPage *page, LinksCall *call);
 static void page_link_clear(gpointer data);
-static void outline_collect_locked(DocumentVersion *version,
+static void outline_collect(DocumentVersion *version,
     PopplerIndexIter *iter, int depth, GArray *entries);
 static void outline_entry_clear(gpointer data);
-static PageTarget action_target_locked(DocumentVersion *version,
+static PageTarget action_target(DocumentVersion *version,
     const PopplerAction *action);
-static PageTarget resolve_dest_locked(DocumentVersion *version,
+static PageTarget resolve_dest(DocumentVersion *version,
     const PopplerDest *dest);
 static PageTarget resolve_explicit(const DocumentVersion *version,
     const PopplerDest *dest);
 static PageRect from_bottom(const PopplerRectangle *rect, double height);
 
 static const PageTarget nowhere = {.page = -1, .has_top = false, .top = 0};
+static const PageSize letter = {.width = 612, .height = 792};
 
 DocumentVersion *document_version_new(GBytes *bytes, GError **error)
 {
     PopplerDocument *doc = poppler_document_new_from_bytes(bytes, NULL, error);
+    PopplerDocument *main_doc;
     DocumentVersion *version;
     int n_pages;
 
@@ -70,8 +76,15 @@ DocumentVersion *document_version_new(GBytes *bytes, GError **error)
         return NULL;
     }
 
+    main_doc = poppler_document_new_from_bytes(bytes, NULL, error);
+    if (main_doc == NULL) {
+        g_object_unref(doc);
+        return NULL;
+    }
+
     version = g_new0(DocumentVersion, 1);
-    version->doc = doc;
+    version->worker_doc = doc;
+    version->main_doc = main_doc;
     version->n_pages = n_pages;
     version->sizes = g_new(PageSize, n_pages);
     g_mutex_init(&version->lock);
@@ -88,6 +101,9 @@ DocumentVersion *document_version_new(GBytes *bytes, GError **error)
         poppler_page_get_size(page, &version->sizes[i].width,
             &version->sizes[i].height);
         g_object_unref(page);
+        if (!page_size_is_valid(version->sizes[i])) {
+            version->sizes[i] = letter;
+        }
     }
 
     return version;
@@ -99,7 +115,8 @@ void document_version_free(DocumentVersion *version)
         return;
     }
 
-    g_object_unref(version->doc);
+    g_object_unref(version->worker_doc);
+    g_object_unref(version->main_doc);
     g_free(version->sizes);
     g_mutex_clear(&version->lock);
     g_free(version);
@@ -195,9 +212,14 @@ GArray *document_version_links(DocumentVersion *version, int page)
         .links = g_array_new(FALSE, FALSE, sizeof(PageLink)),
         .areas = g_array_new(FALSE, FALSE, sizeof(PopplerRectangle)),
     };
+    PopplerPage *poppler_page = poppler_document_get_page(version->main_doc,
+        page);
 
     g_array_set_clear_func(call.links, page_link_clear);
-    with_page(version, page, links_on_page, &call);
+    if (poppler_page != NULL) {
+        links_on_page(poppler_page, &call);
+        g_object_unref(poppler_page);
+    }
 
     for (guint i = 0; i < call.links->len; i++) {
         g_array_index(call.links, PageLink, i).area = from_bottom(
@@ -215,37 +237,19 @@ GArray *document_version_outline(DocumentVersion *version)
 
     g_array_set_clear_func(entries, outline_entry_clear);
 
-    g_mutex_lock(&version->lock);
-    iter = poppler_index_iter_new(version->doc);
+    iter = poppler_index_iter_new(version->main_doc);
     if (iter != NULL) {
-        outline_collect_locked(version, iter, 0, entries);
+        outline_collect(version, iter, 0, entries);
         poppler_index_iter_free(iter);
     }
-    g_mutex_unlock(&version->lock);
 
     return entries;
 }
 
-void document_version_hold(DocumentVersion *version)
+static bool page_size_is_valid(PageSize size)
 {
-    g_mutex_lock(&version->lock);
-}
-
-void document_version_release(DocumentVersion *version)
-{
-    g_mutex_unlock(&version->lock);
-}
-
-PageTarget document_version_resolve_dest(DocumentVersion *version,
-    const struct _PopplerDest *dest)
-{
-    PageTarget target;
-
-    g_mutex_lock(&version->lock);
-    target = resolve_dest_locked(version, dest);
-    g_mutex_unlock(&version->lock);
-
-    return target;
+    return isfinite(size.width) && isfinite(size.height) &&
+        size.width >= 0 && size.height >= 0;
 }
 
 static bool page_in_range(const DocumentVersion *version, int page)
@@ -263,7 +267,7 @@ static bool with_page(DocumentVersion *version, int page, PageCall call,
     PopplerPage *poppler_page;
 
     g_mutex_lock(&version->lock);
-    poppler_page = poppler_document_get_page(version->doc, page);
+    poppler_page = poppler_document_get_page(version->worker_doc, page);
     if (poppler_page != NULL) {
         call(poppler_page, data);
         g_object_unref(poppler_page);
@@ -299,10 +303,8 @@ static PageRect from_bottom(const PopplerRectangle *rect, double height)
     };
 }
 
-/* `data` is a LinksCall */
-static void links_on_page(PopplerPage *page, gpointer data)
+static void links_on_page(PopplerPage *page, LinksCall *call)
 {
-    LinksCall *call = data;
     GList *mappings = poppler_page_get_link_mapping(page);
 
     for (GList *l = mappings; l != NULL; l = l->next) {
@@ -316,7 +318,7 @@ static void links_on_page(PopplerPage *page, gpointer data)
 
         if (action != NULL && action->type == POPPLER_ACTION_GOTO_DEST) {
             link.kind = PAGE_LINK_GOTO;
-            link.target = action_target_locked(call->version, action);
+            link.target = action_target(call->version, action);
         } else if (action != NULL && action->type == POPPLER_ACTION_URI) {
             link.kind = PAGE_LINK_URI;
             link.uri = g_strdup(action->uri.uri);
@@ -335,7 +337,7 @@ static void page_link_clear(gpointer data)
     g_clear_pointer(&link->uri, g_free);
 }
 
-static void outline_collect_locked(DocumentVersion *version,
+static void outline_collect(DocumentVersion *version,
     PopplerIndexIter *iter, int depth, GArray *entries)
 {
     do {
@@ -349,7 +351,7 @@ static void outline_collect_locked(DocumentVersion *version,
 
         if (action != NULL) {
             entry.title = g_strdup(action->any.title);
-            entry.target = action_target_locked(version, action);
+            entry.target = action_target(version, action);
             poppler_action_free(action);
         }
         if (entry.title == NULL) {
@@ -359,7 +361,7 @@ static void outline_collect_locked(DocumentVersion *version,
 
         child = poppler_index_iter_get_child(iter);
         if (child != NULL) {
-            outline_collect_locked(version, child, depth + 1, entries);
+            outline_collect(version, child, depth + 1, entries);
             poppler_index_iter_free(child);
         }
     } while (poppler_index_iter_next(iter));
@@ -372,7 +374,7 @@ static void outline_entry_clear(gpointer data)
     g_clear_pointer(&entry->title, g_free);
 }
 
-static PageTarget action_target_locked(DocumentVersion *version,
+static PageTarget action_target(DocumentVersion *version,
     const PopplerAction *action)
 {
     if (action->type != POPPLER_ACTION_GOTO_DEST
@@ -380,10 +382,10 @@ static PageTarget action_target_locked(DocumentVersion *version,
         return nowhere;
     }
 
-    return resolve_dest_locked(version, action->goto_dest.dest);
+    return resolve_dest(version, action->goto_dest.dest);
 }
 
-static PageTarget resolve_dest_locked(DocumentVersion *version,
+static PageTarget resolve_dest(DocumentVersion *version,
     const PopplerDest *dest)
 {
     PopplerDest *found;
@@ -396,7 +398,7 @@ static PageTarget resolve_dest_locked(DocumentVersion *version,
         return nowhere;
     }
 
-    found = poppler_document_find_dest(version->doc, dest->named_dest);
+    found = poppler_document_find_dest(version->main_doc, dest->named_dest);
     if (found == NULL) {
         return nowhere;
     }
