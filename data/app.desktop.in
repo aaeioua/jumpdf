@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=@app_name@
-Comment=Keyboard-focused PDF viewer for documents where one needs to jump between different sections of the document frequently.
+Comment=PDF viewer for keyboard-focused, multi-window workflows with auto-updated marks
 Icon=@app_id@
 Exec=jumpdf %U
 Terminal=false
